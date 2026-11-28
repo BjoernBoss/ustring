@@ -836,18 +836,18 @@ namespace str {
 				str::CodepointTo<str::CodeError::nothing>(sink, digitSet[digits[--count]], 1);
 		}
 
-		struct SpecialOut {
+		struct NonFiniteOut {
 			size_t consumed = 0;
 			bool nan = false;
 		};
 		template <class ChType>
-		constexpr detail::SpecialOut ParseFloatSpecial(const std::basic_string_view<ChType>& view, size_t radix, str::Decoded dec) {
+		constexpr detail::NonFiniteOut ParseFloatNonFinite(const std::basic_string_view<ChType>& view, size_t radix, str::Decoded dec) {
 			size_t consumed = 0;
 
 			/* check if a special character is required */
 			if (radix > detail::MaxRadixBeforeSpecialChar) {
 				if (dec.cp != U'#')
-					return detail::SpecialOut{};
+					return detail::NonFiniteOut{};
 				dec = str::GetAscii<str::CodeError::nothing>(view.substr(consumed += dec.consumed));
 			}
 
@@ -856,16 +856,39 @@ namespace str {
 			if (dec.cp == U'n' || dec.cp == U'N')
 				nan = true;
 			else if (dec.cp != U'i' && dec.cp != U'I')
-				return detail::SpecialOut{};
+				return detail::NonFiniteOut{};
 
-			/* fetch and validate the remaining characters */
+			/* fetch and validate the remaining characters for the three lettered short versions */
 			const char32_t* mask = U"nfanNFAN";
 			for (size_t i = 0; i < 2; ++i) {
 				dec = str::GetAscii<str::CodeError::nothing>(view.substr(consumed += dec.consumed));
 				if (dec.cp != mask[i + (nan ? 2 : 0)] && dec.cp != mask[i + (nan ? 2 : 0) + 4])
-					return detail::SpecialOut{};
+					return detail::NonFiniteOut{};
 			}
-			return { consumed + dec.consumed, nan };
+			consumed += dec.consumed;
+
+			/* check if the nan is followed by a complete payload of the form: \([0-9a-zA-Z_]*\) */
+			size_t extended = consumed;
+			dec = str::GetAscii<str::CodeError::nothing>(view.substr(extended));
+			if (nan) {
+				if (dec.cp == U'(') {
+					do {
+						dec = str::GetAscii<str::CodeError::nothing>(view.substr(extended += dec.consumed));
+					} while (dec.cp != str::Invalid && (detail::AsciiDigitMap[dec.cp] != 0xff || dec.cp == U'_'));
+					if (dec.cp == U')')
+						consumed = extended + dec.consumed;
+				}
+				return { consumed, nan };
+			}
+
+			/* check if the inf is written out as complete 'infinity' */
+			const char32_t* tail = U"inityINITY";
+			for (size_t i = 0; i < 5; ++i) {
+				if (dec.cp != tail[i] && dec.cp != tail[i + 5])
+					return { consumed, nan };
+				dec = str::GetAscii<str::CodeError::nothing>(view.substr(extended += dec.consumed));
+			}
+			return { extended, nan };
 		}
 
 		struct MantissaOut {
@@ -1076,11 +1099,11 @@ namespace str {
 
 			/* check if the value is an inf/nan number (ignore any errors as the characters can otherwise just be parsed as normal numbers) */
 			str::Decoded dec = str::GetAscii<str::CodeError::nothing>(view);
-			detail::SpecialOut special = detail::ParseFloatSpecial<ChType>(view, radix, dec);
-			if (special.consumed > 0) {
-				Type value = (special.nan ? (Limits::has_quiet_NaN ? Limits::quiet_NaN() : Limits::signaling_NaN()) : Limits::infinity());
+			detail::NonFiniteOut nonFinite = detail::ParseFloatNonFinite<ChType>(view, radix, dec);
+			if (nonFinite.consumed > 0) {
+				Type value = (nonFinite.nan ? (Limits::has_quiet_NaN ? Limits::quiet_NaN() : Limits::signaling_NaN()) : Limits::infinity());
 				num = (negative ? -value : value);
-				return str::ParsedNum{ special.consumed, str::NumResult::valid };
+				return str::ParsedNum{ nonFinite.consumed, str::NumResult::valid };
 			}
 
 			/* parse the mantissa and check if an error occurred (ignore range errors for now; radix will already be 16 for hex-floats) */
@@ -1456,7 +1479,7 @@ namespace str {
 			static_assert(sizeof(int) >= sizeof(int32_t), "Large integer requires the integer type to be at least 32-bit");
 
 			/* check if the value is negative and extract the sign */
-			if (num < 0) {
+			if (std::signbit(num)) {
 				str::CodepointTo<str::CodeError::nothing>(sink, U'-', 1);
 				num = -num;
 			}
@@ -1470,7 +1493,7 @@ namespace str {
 				}
 			}
 
-			/* check if the value is a special value and if a special-char needs to be inserted to differentiate it from ordinary numbers */
+			/* check if the value is a non-finite value and if a special-char needs to be inserted to differentiate it from ordinary numbers */
 			if (!std::isfinite(num)) {
 				if (radix > detail::MaxRadixBeforeSpecialChar)
 					str::CodepointTo<str::CodeError::nothing>(sink, U'#', 1);
