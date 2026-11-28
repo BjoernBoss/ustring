@@ -101,7 +101,7 @@ std::u16string s = str::View{ L"abc-def" }.norm().to<std::u16string>();
 bool t = str::View{ U"\U0001F9D1\u200D\U0001F680" }.isEmoji();
 ```
 
-### [str::Float, str::Int, str::ParseNum](format/str-number.h)
+### [str::Float, str::Int, str::ParseNum](number/str-number.h)
 The number functions can parse any kind of number and produce float or integer-strings for any valid radix. The functions themselves can only be used with ascii-numbers. In order to use it for any other decimal-representation, such as arabic-indic digit `\u0664`, use the convenience function `str::View::asciiDecimals` function. Examples for interacting with numbers:
 
 ```C++

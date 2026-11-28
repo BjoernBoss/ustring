@@ -2,7 +2,7 @@
 /* Copyright (c) 2025-2026 Bjoern Boss Henrichsen */
 #pragma once
 
-#include "str-number.h"
+#include "../number/str-number.h"
 
 /*
 *	Si-Values are double based.

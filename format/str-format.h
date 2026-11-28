@@ -4,8 +4,8 @@
 
 #include "../unicode/cp-property.h"
 #include "../coding/str-coding.h"
+#include "../number/str-number.h"
 #include "../str-specializations.h"
-#include "str-number.h"
 #include "str-sivalue.h"
 #include "str-escape.h"
 

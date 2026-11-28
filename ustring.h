@@ -6,7 +6,7 @@
 #include "common/str-bytes.h"
 #include "common/str-chars.h"
 #include "coding/str-coding.h"
-#include "format/str-number.h"
+#include "number/str-number.h"
 #include "format/str-sivalue.h"
 #include "format/str-wire.h"
 #include "format/str-escape.h"
