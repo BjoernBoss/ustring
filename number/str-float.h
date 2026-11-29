@@ -287,8 +287,8 @@ namespace str {
 				do {
 					/* compute the number of bits to extract this iteration and perform the multiply/division */
 					uint32_t numberOfBits = std::min<uint32_t>(requiredBits - fetchedBits, 24);
-					detail::LargeMul<Units>(numerator, uint32_t(0x01) << numberOfBits);
-					uint32_t temp = detail::LargeDiv<Units>(numerator, denominator);
+					detail::LargeMul<Units>(numerator, detail::PackType(0x01) << numberOfBits);
+					detail::PackType temp = detail::LargeDiv<Units>(numerator, denominator);
 
 					/* check if this is the initial number, in which case any leading bits need to be corrected for */
 					if (fetchedBits == 0) {
@@ -523,14 +523,14 @@ namespace str {
 
 			/* produce the first digits to check if the exponent needs to be corrected (no need
 			*	for initial multiplication, as the exponent has already been decreased by one) */
-			uint32_t expPatchTest = detail::LargeDiv<Units>(numerator, denominator);
+			detail::PackType expPatchTest = detail::LargeDiv<Units>(numerator, denominator);
 			if (expPatchTest != 0) {
 				flExponent += (expPatchTest >= radix ? 2 : 1);
 
 				/* extract the already produced digits */
-				digits[--next] = (expPatchTest % radix);
+				digits[--next] = uint32_t(expPatchTest % radix);
 				if (expPatchTest >= radix)
-					digits[--next] = (expPatchTest / radix);
+					digits[--next] = uint32_t(expPatchTest / radix);
 			}
 
 			/* check whether or not the scientific mode should be used */
@@ -552,7 +552,7 @@ namespace str {
 				if (next >= detail::DigitsIn32Bit[radix]) {
 					/* perform the large multiply-division */
 					detail::LargeMul<Units>(numerator, detail::MagnitudeIn32Bit[radix]);
-					uint32_t intDigits = detail::LargeDiv<Units>(numerator, denominator);
+					detail::PackType intDigits = detail::LargeDiv<Units>(numerator, denominator);
 
 					/* check if the remaining digits are null */
 					if (intDigits == 0 && numerator.size == 0 && delayed < 0) {
@@ -563,7 +563,7 @@ namespace str {
 
 					/* extract the digits from the integer */
 					while (next > 0) {
-						digits[--next] = intDigits % radix;
+						digits[--next] = uint32_t(intDigits % radix);
 						intDigits /= radix;
 					}
 				}
@@ -796,7 +796,7 @@ namespace str {
 
 			/* compute the number of data-packages, which allow an exact conversion of any value of the given type and any radix (numerator and denominator
 			*	are at most the mantissa scaled by the largest power of the type; three more data-packs for division digits, scratch-pad and alignment)*/
-			constexpr uint32_t exactUnits = uint32_t(std::max<int32_t>(Limits::max_exponent, 2 * Limits::digits - Limits::min_exponent) + 31) / 32 + 3;
+			constexpr uint32_t exactUnits = (uint32_t(std::max<int32_t>(Limits::max_exponent, 2 * Limits::digits - Limits::min_exponent)) + detail::PackBits - 1) / detail::PackBits + 3;
 			constexpr uint32_t largeUnits = std::min<uint32_t>(exactUnits, detail::PrintFloatLargeUnits);
 			constexpr uint32_t smallUnits = std::min<uint32_t>(exactUnits, detail::PrintFloatSmallUnits);
 
@@ -804,7 +804,7 @@ namespace str {
 			*	rounding-digit; imprecision-correction for large exponents; one mantissa-size to receive enough detail for proper rounding decisions) */
 			int expBits = std::bit_width(uint32_t(detail::NumAbs(flExponent))) * 2;
 			double digitsBits = std::ceil(double(totalDigits + 1) * detail::LogBase2[radix]);
-			uint32_t dataPackages = uint32_t(std::min<double>(exactUnits, std::ceil((expBits + digitsBits + Limits::digits) / 32) + 3));
+			uint32_t dataPackages = uint32_t(std::min<double>(exactUnits, std::ceil((expBits + digitsBits + Limits::digits) / detail::PackBits) + 3));
 
 			/* select the smallest large-integer, which is able to hold the given data packages (will always select one, as
 			*	either the packs fit into the large set, which is less/equal to exact-count, or the packs required are larger

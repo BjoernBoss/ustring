@@ -11,6 +11,15 @@ namespace str {
 		*	(including additions/subtractions of normal integer-type sizes such as 32/64/128/...) */
 		static constexpr int32_t LargeIntSafeExponentLimit = (0x01 << 24);
 
+		/* type of a single data-package of the large integers and type to hold the product of two data-packages */
+		using PackType = uint32_t;
+		using WidePackType = uint64_t;
+		static constexpr uint32_t PackBits = std::numeric_limits<detail::PackType>::digits;
+		static_assert(std::numeric_limits<detail::WidePackType>::digits >= 2 * detail::PackBits, "Wide type must be able to hold the product of two data-packages");
+		static_assert(detail::PackBits >= 32, "Data-packages must be able to hold the 32-bit magnitudes of the radices");
+
+		/* precomputed powers of ten are stored as 32-bit data-packages (the small powers as two data-packages each) */
+		static_assert(detail::PackBits == 32, "Precomputed powers of ten must be regenerated for the size of the data-packages");
 		struct PreComputedEntry {
 			uint32_t size = 0;
 			uint32_t nulls = 0;
@@ -23,7 +32,7 @@ namespace str {
 			{ 0x01, 0x00, 0x000 }, { 0x03, 0x00, 0x001 }, { 0x04, 0x01, 0x004 }, { 0x06, 0x01, 0x008 }, { 0x07, 0x02, 0x00e }, { 0x08, 0x03, 0x015 }, { 0x0a, 0x03, 0x01d }, { 0x0b, 0x04, 0x027 },
 			{ 0x0c, 0x05, 0x032 }, { 0x0e, 0x05, 0x03e }, { 0x0f, 0x06, 0x04c }, { 0x11, 0x06, 0x05b }, { 0x12, 0x07, 0x06c }, { 0x13, 0x08, 0x07e }, { 0x16, 0x08, 0x091 }, { 0x17, 0x09, 0x0a7 }
 		};
-		static constexpr uint32_t PreComputedPowerTenData[] = {
+		static constexpr detail::PackType PreComputedPowerTenData[] = {
 			0x00000001, 0x63100000, 0x6bc75e2d, 0x00000005, 0xb9f56100, 0x5ca4bfab, 0x6329f1c3, 0x0000001d,
 			0x10000000, 0x946590d9, 0xd762422c, 0x9a224501, 0x4f272617, 0x0000009f, 0xcec10000, 0x63a22764,
 			0xefa418ca, 0xcdd17b25, 0x6bdfef70, 0x9dea3e1f, 0x0000035f, 0xa82e8f10, 0xaab24308, 0x8e211a7c,
@@ -49,7 +58,7 @@ namespace str {
 			0xadc93b67, 0x6cc856b3, 0x959d9d0b, 0x5b48c100, 0x4abe8a3d, 0x52d936f4, 0x71dbe84d, 0xf91c21c5,
 			0x4a458109, 0xd7aad86a, 0x08e14c7c, 0x759ba59c, 0xe43c8800, 0x00000017
 		};
-		static constexpr uint32_t PreComputedPowerTenSmall[detail::MaxPowerTenSplit * 2] = {
+		static constexpr detail::PackType PreComputedPowerTenSmall[detail::MaxPowerTenSplit * 2] = {
 			0x00000001, 0x00000000, 0x0000000a, 0x00000000, 0x00000064, 0x00000000, 0x000003e8, 0x00000000,
 			0x00002710, 0x00000000, 0x000186a0, 0x00000000, 0x000f4240, 0x00000000, 0x00989680, 0x00000000,
 			0x05f5e100, 0x00000000, 0x3b9aca00, 0x00000000, 0x540be400, 0x00000002, 0x4876e800, 0x00000017,
@@ -65,7 +74,7 @@ namespace str {
 		*	- last data-package is considered scratch-pad and is not guaranteed to preserve any information */
 		template <size_t Units>
 		struct LargeInt {
-			std::conditional_t<detail::DynamicInt<Units>, std::vector<uint32_t>, uint32_t[std::max<size_t>(Units, 1)]> data{};
+			std::conditional_t<detail::DynamicInt<Units>, std::vector<detail::PackType>, detail::PackType[std::max<size_t>(Units, 1)]> data{};
 			uint32_t size = 0;
 			uint32_t nulls = 0;
 			uint32_t capacity = 0;
@@ -84,17 +93,19 @@ namespace str {
 			if (v == 0)
 				return out;
 
-			/* write the value itself to the output integer, as compressed as possible */
-			if ((out.data[0] = uint32_t(v)))
+			/* write the value itself to the output integer, as compressed as possible (value covers at most two data-packages) */
+			if ((out.data[0] = detail::PackType(v)))
 				out.size = 1;
 			else
 				out.nulls = 1;
-			if ((out.data[out.size] = uint32_t(v >> 32)))
-				++out.size;
+			if constexpr (detail::PackBits < 64) {
+				if ((out.data[out.size] = detail::PackType(v >> detail::PackBits)))
+					++out.size;
+			}
 			return out;
 		}
 		template <size_t Units>
-		constexpr void LargeMul(detail::LargeInt<Units>& a, uint32_t b) {
+		constexpr void LargeMul(detail::LargeInt<Units>& a, detail::PackType b) {
 			/* check if one of the values is null */
 			if (a.size == 0 || b == 0) {
 				a.size = 0;
@@ -114,11 +125,11 @@ namespace str {
 			bool skip = (a.size > a.capacity);
 
 			/* perform the actual multiplication into the output (cannot overwrite used data, as it first reads from a, then writes, and aOff can at most be positive) */
-			uint32_t carry = 0;
+			detail::PackType carry = 0;
 			if (skip) {
 				a.size = a.capacity;
 				++a.nulls;
-				carry = uint32_t((uint64_t(b) * a.data[aOff]) >> 32);
+				carry = detail::PackType((detail::WidePackType(b) * a.data[aOff]) >> detail::PackBits);
 				++aOff;
 				--aSize;
 			}
@@ -138,11 +149,11 @@ namespace str {
 
 			/* iterate over the elements of a and perform the multiplication */
 			for (uint32_t i = 0; i < aSize; ++i) {
-				uint64_t value = uint64_t(b) * a.data[aOff + i] + carry;
+				detail::WidePackType value = detail::WidePackType(b) * a.data[aOff + i] + carry;
 
 				/* write the value to the output and update the shift */
-				a.data[i] = uint32_t(value);
-				carry = uint32_t(value >> 32);
+				a.data[i] = detail::PackType(value);
+				carry = detail::PackType(value >> detail::PackBits);
 			}
 
 			/* write the remainder of the carry to the output */
@@ -182,30 +193,31 @@ namespace str {
 			}
 
 			/* perform the multiplication with the smaller of the two values on the outer loop */
-			uint32_t* resData = &out.data[0];
-			const uint32_t* outerData = (aSize <= bSize ? &a.data[aOff] : &b.data[bOff]);
-			const uint32_t* innerData = (aSize <= bSize ? &b.data[bOff] : &a.data[aOff]);
+			detail::PackType* resData = &out.data[0];
+			const detail::PackType* outerData = (aSize <= bSize ? &a.data[aOff] : &b.data[bOff]);
+			const detail::PackType* innerData = (aSize <= bSize ? &b.data[bOff] : &a.data[aOff]);
 			uint32_t outerSize = (aSize <= bSize ? aSize : bSize), innerSize = (aSize <= bSize ? bSize : aSize);
 			for (uint32_t oIndex = 0; oIndex < outerSize; ++oIndex) {
-				uint64_t oValue = outerData[oIndex];
+				detail::WidePackType oValue = outerData[oIndex];
 
 				/* check if any data to be multiplied exist and compute the index into the output buffer and into the input inner-data */
 				if (oValue == 0)
 					continue;
-				uint32_t iIndex = 0, carry = 0;
+				uint32_t iIndex = 0;
+				detail::PackType carry = 0;
 				if (oIndex < skipped) {
 					if ((iIndex = skipped - oIndex) >= innerSize)
 						continue;
-					carry = uint32_t((oValue * innerData[iIndex - 1]) >> 32);
+					carry = detail::PackType((oValue * innerData[iIndex - 1]) >> detail::PackBits);
 				}
 
 				/* iterate over the elements of a and perform the multiplication */
 				for (; iIndex < innerSize; ++iIndex) {
-					uint64_t value = oValue * innerData[iIndex] + resData[oIndex + iIndex - skipped] + carry;
+					detail::WidePackType value = oValue * innerData[iIndex] + resData[oIndex + iIndex - skipped] + carry;
 
 					/* write the value to the output and update the shift */
-					resData[oIndex + iIndex - skipped] = uint32_t(value);
-					carry = uint32_t(value >> 32);
+					resData[oIndex + iIndex - skipped] = detail::PackType(value);
+					carry = detail::PackType(value >> detail::PackBits);
 				}
 
 				/* write the remainder of the carry to the output */
@@ -218,7 +230,7 @@ namespace str {
 			return out;
 		}
 		template <size_t Units>
-		constexpr uint32_t LargeDiv(detail::LargeInt<Units>& n, const detail::LargeInt<Units>& d) {
+		constexpr detail::PackType LargeDiv(detail::LargeInt<Units>& n, const detail::LargeInt<Units>& d) {
 			int32_t diff = int32_t(n.nulls + n.size) - int32_t(d.nulls + d.size);
 			if (diff < 0 || n.size == 0)
 				return 0;
@@ -229,14 +241,14 @@ namespace str {
 				++dOff;
 			uint32_t dSize = (d.size - dOff);
 
-			/* extract the high-order denominator to be used (shift it for the 32nd bit to be set) */
+			/* extract the high-order denominator to be used (shift it for the highest bit of the data-package to be set) */
 			uint32_t shift = uint32_t(std::countl_zero(d.data[dOff + dSize - 1]));
-			uint64_t denValue = uint64_t(d.data[dOff + dSize - 1]) << shift;
+			detail::WidePackType denValue = detail::WidePackType(d.data[dOff + dSize - 1]) << shift;
 			if (shift != 0 && dSize > 1)
-				denValue |= uint64_t(d.data[dOff + dSize - 2] >> (32 - shift));
+				denValue |= detail::WidePackType(d.data[dOff + dSize - 2] >> (detail::PackBits - shift));
 
 			/* perform the division by performing a partial division (only using the high-order values) and then performing a multiply-subtraction */
-			uint32_t result = 0;
+			detail::PackType result = 0;
 			while (diff >= 0) {
 				/* check if the numerator needs to be shifted such that the subtraction has enough space to be performed without
 				*	loss of information (cannot result in an underflow of nulls, as total difference must at least be equal) */
@@ -250,35 +262,36 @@ namespace str {
 				}
 
 				/* extract the next numerator to be used and check if the end has been reached */
-				uint64_t numValue = n.data[n.size - 1];
+				detail::WidePackType numValue = n.data[n.size - 1];
 				if (shift != 0) {
 					numValue <<= shift;
 					if (n.size > 1)
-						numValue |= (uint64_t(n.data[n.size - 2]) >> (32 - shift));
+						numValue |= (detail::WidePackType(n.data[n.size - 2]) >> (detail::PackBits - shift));
 				}
 				if (diff == 0 && numValue < denValue)
 					break;
 
-				/* check if the division can be extended by 32-bit */
-				bool additional = (diff > 0 && numValue <= std::numeric_limits<uint32_t>::max());
+				/* check if the division can be extended by one data-package */
+				bool additional = (diff > 0 && numValue <= std::numeric_limits<detail::PackType>::max());
 				if (additional) {
-					numValue <<= 32;
+					numValue <<= detail::PackBits;
 					if (n.size > 1)
-						numValue |= uint64_t(n.data[n.size - 2]) << shift;
+						numValue |= detail::WidePackType(n.data[n.size - 2]) << shift;
 					if (n.size > 2)
-						numValue |= (uint64_t(n.data[n.size - 3]) >> (32 - shift));
+						numValue |= (detail::WidePackType(n.data[n.size - 3]) >> (detail::PackBits - shift));
 				}
 
 				/* perform the actual division and limit it to prevent overflows (will at all times result in a value
 				*	of at least 1, as any numerator smaller than/equal to denominator will result in additional-data
 				*	being passed in, and any other value is already larger and will therefore at least result in 1) */
-				uint64_t divResult = numValue / denValue;
-				if (divResult > std::numeric_limits<uint32_t>::max())
-					divResult = std::numeric_limits<uint32_t>::max();
+				detail::WidePackType divResult = numValue / denValue;
+				if (divResult > std::numeric_limits<detail::PackType>::max())
+					divResult = std::numeric_limits<detail::PackType>::max();
 
 				/* setup the offsets and actual size to be used for the multiply-subtraciton (loss
 				*	of information in case of the denominator holding maximum-number of information) */
-				uint32_t borrow = 0, lostSlot = 0, subSize = dSize;
+				detail::PackType borrow = 0, lostSlot = 0;
+				uint32_t subSize = dSize;
 				int32_t nOff = int32_t(n.size - dSize);
 				if (additional) {
 					++subSize;
@@ -287,20 +300,20 @@ namespace str {
 
 				/* perform the mulitply-subtraction on the numerator */
 				for (uint32_t i = 0; i < subSize; ++i) {
-					uint64_t sub = borrow;
+					detail::WidePackType sub = borrow;
 					if (i < dSize)
 						sub += d.data[dOff + i] * divResult;
-					borrow = uint32_t(sub >> 32);
+					borrow = detail::PackType(sub >> detail::PackBits);
 
 					/* perform the subtraction and check if a borrow has to be carried through */
 					if (i > 0 || nOff >= 0) {
 						uint32_t index = uint32_t(int32_t(i) + nOff);
-						if (n.data[index] < uint32_t(sub))
+						if (n.data[index] < detail::PackType(sub))
 							++borrow;
-						n.data[index] -= uint32_t(sub);
+						n.data[index] -= detail::PackType(sub);
 					}
-					else if (uint32_t(sub) > 0) {
-						lostSlot = uint32_t(0) - uint32_t(sub);
+					else if (detail::PackType(sub) > 0) {
+						lostSlot = detail::PackType(0) - detail::PackType(sub);
 						++borrow;
 					}
 				}
@@ -310,22 +323,22 @@ namespace str {
 					--divResult;
 
 					/* perform the addition back again (any remaining carry is equivalent to the previous borrow, which is now being fixed) */
-					uint32_t carry = 0;
+					detail::PackType carry = 0;
 					for (uint32_t i = 0; i < subSize; ++i) {
-						uint64_t add = carry;
+						detail::WidePackType add = carry;
 						if (i < dSize)
 							add += d.data[dOff + i];
 
 						if (i == 0 && nOff < 0) {
 							add += lostSlot;
-							lostSlot = uint32_t(add);
+							lostSlot = detail::PackType(add);
 						}
 						else {
 							uint32_t index = uint32_t(int32_t(i) + nOff);
 							add += n.data[index];
-							n.data[index] = uint32_t(add);
+							n.data[index] = detail::PackType(add);
 						}
-						carry = uint32_t(add >> 32);
+						carry = detail::PackType(add >> detail::PackBits);
 					}
 					borrow -= carry;
 				}
@@ -334,7 +347,7 @@ namespace str {
 				*	before updating the result, as it might contain the valid result from the previous iteration) */
 				if (divResult == 0)
 					return result;
-				result = uint32_t(divResult);
+				result = detail::PackType(divResult);
 
 				/* update the numerator size by checking how many slots have been cleared form the numerator */
 				while (n.size > 0 && n.data[n.size - 1] == 0) {
@@ -385,9 +398,9 @@ namespace str {
 			detail::LargeInt<Units> out = v;
 
 			/* compute the shift to be applied to the nulls itself and multiply the rest with the remainder */
-			out.nulls += (e / 32);
-			if ((e %= 32) > 0)
-				detail::LargeMul<Units>(out, uint32_t(0x01) << e);
+			out.nulls += (e / detail::PackBits);
+			if ((e %= detail::PackBits) > 0)
+				detail::LargeMul<Units>(out, detail::PackType(0x01) << e);
 			return out;
 		}
 		template <size_t Units>
