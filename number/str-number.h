@@ -73,7 +73,7 @@ namespace str {
 
 				/* check if the leading null of the prefix has been encountered */
 				prefixConsumed += consumed;
-				if (state == PrState::preSign || state == PrState::preZero) {
+				if (state == PrState::preZero) {
 					if (cp != U'0')
 						return out;
 					state = PrState::prePrefix;
@@ -206,14 +206,8 @@ namespace str {
 		else if (radix < str::MinRadix || radix > str::MaxRadix)
 			radix = 10;
 
-		/* lookup the prefix-character and check if it exists */
-		char32_t c = (upperCase ? detail::PrefixUpper : detail::PrefixLower)[radix];
-		if (c == U'_')
-			return out;
-
-		/* add the characters to the string and return it */
-		out.push_back(U'0');
-		out.push_back(c);
+		/* write the prefix to the string, if it exists, and return it */
+		detail::PrintPrefix(out, radix, upperCase);
 		return out;
 	}
 }

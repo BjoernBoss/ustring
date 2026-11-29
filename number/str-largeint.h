@@ -74,13 +74,11 @@ namespace str {
 		template <size_t Units>
 		constexpr detail::LargeInt<Units> LargeLoad(uint64_t v, uint32_t capacity) {
 			detail::LargeInt<Units> out;
-			if constexpr (detail::DynamicInt<Units>) {
-				uint32_t actual = std::max<uint32_t>(capacity, 2);
-				out.data.resize(actual);
-				out.capacity = actual;
-			}
+			out.capacity = std::max<uint32_t>(capacity, 2);
+			if constexpr (detail::DynamicInt<Units>)
+				out.data.resize(out.capacity);
 			else
-				out.capacity = uint32_t(Units);
+				out.capacity = std::min<uint32_t>(out.capacity, uint32_t(Units));
 
 			/* check if the value itself is null */
 			if (v == 0)
@@ -232,12 +230,8 @@ namespace str {
 			uint32_t dSize = (d.size - dOff);
 
 			/* extract the high-order denominator to be used (shift it for the 32nd bit to be set) */
-			uint32_t shift = 0;
-			uint64_t denValue = d.data[dOff + dSize - 1];
-			while ((denValue << 1) <= std::numeric_limits<uint32_t>::max()) {
-				denValue <<= 1;
-				++shift;
-			}
+			uint32_t shift = uint32_t(std::countl_zero(d.data[dOff + dSize - 1]));
+			uint64_t denValue = uint64_t(d.data[dOff + dSize - 1]) << shift;
 			if (shift != 0 && dSize > 1)
 				denValue |= uint64_t(d.data[dOff + dSize - 2] >> (32 - shift));
 

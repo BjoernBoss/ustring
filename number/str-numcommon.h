@@ -4,6 +4,7 @@
 
 #include "../common/str-common.h"
 
+#include <bit>
 #include <tuple>
 #include <optional>
 #include <cmath>
@@ -97,5 +98,13 @@ namespace str {
 		0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0xff, 0xff, 0xff, 0xff, 0xff
 		};
 		static constexpr const char32_t* DigitUpper = U"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+		constexpr void PrintPrefix(auto& sink, size_t radix, bool upperCase) {
+			char32_t c = (upperCase ? detail::PrefixUpper : detail::PrefixLower)[radix];
+			if (c == U'_')
+				return;
+			str::CodepointTo<str::CodeError::nothing>(sink, U'0', 1);
+			str::CodepointTo<str::CodeError::nothing>(sink, c, 1);
+		}
 	}
 }

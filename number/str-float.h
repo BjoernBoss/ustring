@@ -47,29 +47,22 @@ namespace str {
 	};
 
 	namespace detail {
+		/* check the type requirements (to ensure the type meets the libraries expectations) */
+		template <class Type>
+		constexpr bool CheckFloatRequirements() {
+			using Limits = std::numeric_limits<Type>;
+			static_assert(Limits::digits <= 64, "Type must have mantissa smaller than/equal to 64-bit");
+			static_assert(Limits::radix == 2, "Type must use exponent-base two");
+			static_assert(Limits::min_exponent >= -detail::LargeIntSafeExponentLimit, "Type must have an exponent safe to be handled by large integers");
+			static_assert(Limits::max_exponent <= detail::LargeIntSafeExponentLimit, "Type must have an exponent safe to be handled by large integers");
+			static_assert(sizeof(int) >= sizeof(int32_t), "Large integer requires the integer type to be at least 32-bit");
+			return true;
+		}
+
 		/* own definition to be constexpr */
 		template <class Type>
 		inline constexpr Type NumAbs(Type v) {
 			return (v < 0 ? -v : v);
-		}
-
-		inline constexpr uint8_t BitsForNumber(uint64_t v) {
-			if (v == 0)
-				return 0;
-
-			/* check if the value is smaller than 32-bit and look for the value to become zero */
-			if (v <= std::numeric_limits<uint32_t>::max()) {
-				uint8_t bits = 1;
-				while (v >> bits)
-					++bits;
-				return bits;
-			}
-
-			/* find the highest set bit */
-			uint8_t bit = 63;
-			while ((v & (uint64_t(0x01) << bit)) == 0x00)
-				--bit;
-			return (bit + 1);
 		}
 
 		inline constexpr bool RoundToNearestRoundUp(uint64_t lowerMantissa, uint64_t topTail) {
@@ -83,6 +76,10 @@ namespace str {
 
 		/* smallest exponent in scientific notation, for which the general style will still use the fixed notation */
 		static constexpr int32_t GeneralMinFixedExponent = -4;
+
+		/* number of data-packages of the large integers used to print floats (small; large; dynamic) */
+		static constexpr uint32_t PrintFloatSmallUnits = 10;
+		static constexpr uint32_t PrintFloatLargeUnits = 64;
 
 		/* to differentiate nan/inf from normal numbers */
 		static constexpr uint32_t MaxRadixBeforeSpecialChar = std::min<uint32_t>(
@@ -202,7 +199,7 @@ namespace str {
 							uint64_t uMantissa = uint64_t(radix) * uint64_t(out.mantissa >> 32) + uint32_t(lMantissa >> 32);
 
 							/* find the number of bits in the upper mantissa and construct the final mantissa value */
-							out.shift = detail::BitsForNumber(uMantissa >> 32);
+							out.shift = uint8_t(std::bit_width(uMantissa >> 32));
 							out.mantissa = (uMantissa << (32 - out.shift)) | (uint64_t(uint32_t(lMantissa)) >> out.shift);
 
 							/* mark the value as closed as any additional information will not affect the
@@ -271,10 +268,10 @@ namespace str {
 				/* compute the binary exponent of the number and the number of bits of the mantissa (exponent is guaranteed to fit into an integer;
 				*	manShift can be ignored, as it cancels out when scaling the mantissa, compared to dividing it by the mantissa-bits) */
 				flExponent = int(std::ceil(exponent * detail::LogBase2[radix]));
-				int32_t manDigits = detail::BitsForNumber(mantissa);
+				int32_t manDigits = std::bit_width(mantissa);
 
 				/* construct the numerator and denominator of the large type used to compute the final bits */
-				detail::LargeInt<Units> numerator = detail::LargeLoad<Units>(mantissa, 0), denominator = detail::LargeLoad<Units>(1, 0);
+				detail::LargeInt<Units> numerator = detail::LargeLoad<Units>(mantissa, uint32_t(Units)), denominator = detail::LargeLoad<Units>(1, uint32_t(Units));
 				flExponent += manDigits;
 				if (flExponent > 0)
 					denominator = detail::LargePow<Units>(denominator, 2, uint32_t(flExponent));
@@ -295,7 +292,7 @@ namespace str {
 
 					/* check if this is the initial number, in which case any leading bits need to be corrected for */
 					if (fetchedBits == 0) {
-						uint32_t actual = detail::BitsForNumber(temp);
+						uint32_t actual = uint32_t(std::bit_width(temp));
 						flExponent -= int(numberOfBits - actual);
 						numberOfBits = actual;
 					}
@@ -314,7 +311,7 @@ namespace str {
 
 			/* check if bits of the mantissa need to be dropped into the tail, as the mantissa either
 			*	contains too many bits, or the value is subnormal and can therefore hold fewer bits */
-			int32_t flBits = detail::BitsForNumber(flMantissa);
+			int32_t flBits = std::bit_width(flMantissa);
 			int32_t flDropped = (flBits - std::numeric_limits<Type>::digits) + std::max<int32_t>(0, std::numeric_limits<Type>::min_exponent - (flExponent + flBits));
 			if (flDropped > 0) {
 				flTail = (flDropped > 64 ? 0x01 : (flMantissa << (64 - flDropped))) | (flTail != 0 ? 0x01 : 0x00);
@@ -341,14 +338,8 @@ namespace str {
 
 		template <class Type, class ChType>
 		constexpr str::ParsedNum ParseFloat(Type& num, const std::basic_string_view<ChType>& view, size_t radix, bool negative, bool hexFloat) {
+			static_assert(detail::CheckFloatRequirements<Type>());
 			using Limits = std::numeric_limits<Type>;
-
-			/* validate the float-type is usable (to ensure the exponent cannot trigger any overflow in the power-operations) */
-			static_assert(Limits::digits <= 64, "Type must have mantissa smaller than/equal to 64-bit");
-			static_assert(Limits::radix == 2, "Type must use exponent-base two");
-			static_assert(Limits::min_exponent >= -detail::LargeIntSafeExponentLimit, "Type must have an exponent safe to be handled by large integers");
-			static_assert(Limits::max_exponent <= detail::LargeIntSafeExponentLimit, "Type must have an exponent safe to be handled by large integers");
-			static_assert(sizeof(int) >= sizeof(int32_t), "Large integer requires the integer type to be at least 32-bit");
 			size_t totalConsumed = 0;
 
 			/* check if the value is an inf/nan number (ignore any errors as the characters can otherwise just be parsed as normal numbers) */
@@ -445,7 +436,7 @@ namespace str {
 			--totalDigits;
 
 			/* find the topmost bit to be to the right of the point (must exist as the mantissa cannot be null) and check if the value should be rounded up */
-			int32_t topBit = detail::BitsForNumber(flMantissa) - 1, dropped = int32_t(topBit - totalDigits * 4);
+			int32_t topBit = std::bit_width(flMantissa) - 1, dropped = int32_t(topBit - totalDigits * 4);
 			if (dropped > 0) {
 				/* remove the bits to be dropped */
 				uint64_t droppedBits = (flMantissa << (64 - dropped));
@@ -625,7 +616,7 @@ namespace str {
 
 			/* check if the value should be rounded up or down (trivial if last digit is not exactly 0.5,
 			*	otherwise it will be decided based on the last digit being odd/the remainder being null) */
-			bool roundValueUp = false;
+			bool roundValueUp = false, lastIsOdd = (((delayed == 0 ? lastDigit : (delayed > 0 ? radix - 1 : 0)) & 0x01) != 0);
 			if (2 * roundingDigit > radix)
 				roundValueUp = true;
 			else if (2 * roundingDigit == radix) {
@@ -634,9 +625,8 @@ namespace str {
 					++next;
 				bool tailIsZero = (numerator.size == 0 && next == detail::DigitsIn32Bit[radix]);
 
-				/* check if the value should be rounded */
-				uint32_t lowerMantissa = (delayed == 0 ? lastDigit : (delayed > 0 ? radix - 1 : 0));
-				roundValueUp = detail::RoundToNearestRoundUp(lowerMantissa, (uint64_t(0x01) << 63) | (tailIsZero ? 0x00 : 0x01));
+				/* check if the value should be rounded (exactly half is rounded to even) */
+				roundValueUp = (!tailIsZero || lastIsOdd);
 			}
 
 			/* for and odd radix, half would be an endless chain of middle digits, therefore use the first differing digit to decide the rounding */
@@ -650,9 +640,8 @@ namespace str {
 					detail::LargeMul<Units>(numerator, 0x02);
 					bool tailBit = (detail::LargeDiv<Units>(numerator, denominator) != 0);
 
-					/* check if the value should be rounded */
-					uint32_t lowerMantissa = (delayed == 0 ? lastDigit : (delayed > 0 ? radix - 1 : 0));
-					roundValueUp = detail::RoundToNearestRoundUp(lowerMantissa, (uint64_t(tailBit ? 0x01 : 0x00) << 63) | (numerator.size == 0 ? 0x00 : 0x01));
+					/* check if the value should be rounded (exactly half is rounded to even) */
+					roundValueUp = (tailBit && (numerator.size != 0 || lastIsOdd));
 				}
 			}
 
@@ -723,14 +712,8 @@ namespace str {
 
 		template <class Type>
 		constexpr void PrintFloat(auto& sink, Type num, str::FloatStyle style, uint32_t radix, size_t precision, bool addPrefix, bool upperCase, bool hexFloat) {
+			static_assert(detail::CheckFloatRequirements<Type>());
 			using Limits = std::numeric_limits<Type>;
-
-			/* validate the float-type is usable (to ensure the exponent cannot trigger any overflow in the power-operations) */
-			static_assert(Limits::digits <= 64, "Type must have mantissa smaller than/equal to 64-bit");
-			static_assert(Limits::radix == 2, "Type must use exponent-base two");
-			static_assert(Limits::min_exponent >= -detail::LargeIntSafeExponentLimit, "Type must have an exponent safe to be handled by large integers");
-			static_assert(Limits::max_exponent <= detail::LargeIntSafeExponentLimit, "Type must have an exponent safe to be handled by large integers");
-			static_assert(sizeof(int) >= sizeof(int32_t), "Large integer requires the integer type to be at least 32-bit");
 
 			/* check if the value is negative and extract the sign */
 			if (std::signbit(num)) {
@@ -739,13 +722,8 @@ namespace str {
 			}
 
 			/* check if a prefix should be added */
-			if (addPrefix) {
-				char32_t c = (upperCase ? detail::PrefixUpper : detail::PrefixLower)[radix];
-				if (c != U'_') {
-					str::CodepointTo<str::CodeError::nothing>(sink, U'0', 1);
-					str::CodepointTo<str::CodeError::nothing>(sink, c, 1);
-				}
-			}
+			if (addPrefix)
+				detail::PrintPrefix(sink, radix, upperCase);
 
 			/* check if the value is a non-finite value and if a special-char needs to be inserted to differentiate it from ordinary numbers */
 			if (!std::isfinite(num)) {
@@ -780,19 +758,11 @@ namespace str {
 				}
 			}
 
-			/* decompose the float into its exponent and mantissa as a pure integer (the exponent must fit into a 32-bit float, as the type cannot have exponent outside of the safe-area) */
-			int32_t flExponent = 0;
-			uint64_t flMantissa = 0;
-			if constexpr (Limits::digits < 64) {
-				int exp = 0;
-				flMantissa = uint64_t(std::frexp(num, &exp) * Type(uint64_t(0x01) << Limits::digits));
-				flExponent = int32_t(exp);
-			}
-			else {
-				int exp = 0;
-				flMantissa = uint64_t(std::frexp(num, &exp) * Type(uint64_t(0x01) << 32) * Type(uint64_t(0x01) << 32));
-				flExponent = int32_t(exp);
-			}
+			/* decompose the float into its exponent and mantissa as a pure integer (the exponent must fit into a 32-bit float, as the
+			*	type cannot have exponent outside of the safe-area; shift by digits - 1 and multiply by two to not get UB for digits=64) */
+			int exp = 0;
+			uint64_t flMantissa = uint64_t(std::frexp(num, &exp) * Type(uint64_t(0x01) << (Limits::digits - 1)) * 2);
+			int32_t flExponent = int32_t(exp);
 
 			/* check if the value is null and print the null-representation as fast way out */
 			if (flMantissa == 0) {
@@ -824,24 +794,26 @@ namespace str {
 				return;
 			}
 
-			/* select the resolution to be used (add two additional data-packages for scratch-pad and imprecisions/accumulating errors,
-			*	and make it dependent on the digits and rounding-digit, as well as an imprecision-correction for larger exponents) */
-			uint32_t expBits = uint32_t(detail::BitsForNumber(uint64_t(detail::NumAbs(flExponent)))) * 2;
-			uint32_t digitsBits = uint32_t(std::ceil(double(totalDigits + 1) * detail::LogBase2[radix]));
-			uint32_t dataPackages = ((expBits + digitsBits + 31) / 32) + 2;
-			if (dataPackages <= 4)
-				detail::PrintNormalFloat<Type, 4>(sink, totalDigits, flExponent, flMantissa, style, radix, upperCase, 0);
-			else if (dataPackages <= 8)
-				detail::PrintNormalFloat<Type, 8>(sink, totalDigits, flExponent, flMantissa, style, radix, upperCase, 0);
-			else if (dataPackages <= 16)
-				detail::PrintNormalFloat<Type, 16>(sink, totalDigits, flExponent, flMantissa, style, radix, upperCase, 0);
-			else if (dataPackages <= 32)
-				detail::PrintNormalFloat<Type, 32>(sink, totalDigits, flExponent, flMantissa, style, radix, upperCase, 0);
-			else if (dataPackages <= 64)
-				detail::PrintNormalFloat<Type, 64>(sink, totalDigits, flExponent, flMantissa, style, radix, upperCase, 0);
-			else if (dataPackages <= 128)
-				detail::PrintNormalFloat<Type, 128>(sink, totalDigits, flExponent, flMantissa, style, radix, upperCase, 0);
-			else
+			/* compute the number of data-packages, which allow an exact conversion of any value of the given type and any radix (numerator and denominator
+			*	are at most the mantissa scaled by the largest power of the type; three more data-packs for division digits, scratch-pad and alignment)*/
+			constexpr uint32_t exactUnits = uint32_t(std::max<int32_t>(Limits::max_exponent, 2 * Limits::digits - Limits::min_exponent) + 31) / 32 + 3;
+			constexpr uint32_t largeUnits = std::min<uint32_t>(exactUnits, detail::PrintFloatLargeUnits);
+			constexpr uint32_t smallUnits = std::min<uint32_t>(exactUnits, detail::PrintFloatSmallUnits);
+
+			/* select the pack resolution necessary (three additional data-packs for scratch-pad, alignment, and guard; depending on digits and
+			*	rounding-digit; imprecision-correction for large exponents; one mantissa-size to receive enough detail for proper rounding decisions) */
+			int expBits = std::bit_width(uint32_t(detail::NumAbs(flExponent))) * 2;
+			double digitsBits = std::ceil(double(totalDigits + 1) * detail::LogBase2[radix]);
+			uint32_t dataPackages = uint32_t(std::min<double>(exactUnits, std::ceil((expBits + digitsBits + Limits::digits) / 32) + 3));
+
+			/* select the smallest large-integer, which is able to hold the given data packages (will always select one, as
+			*	either the packs fit into the large set, which is less/equal to exact-count, or the packs required are larger
+			*	than the large count, in which case the large count must be less than the exact upper bound) */
+			if (dataPackages <= smallUnits)
+				detail::PrintNormalFloat<Type, smallUnits>(sink, totalDigits, flExponent, flMantissa, style, radix, upperCase, dataPackages);
+			else if (dataPackages <= largeUnits)
+				detail::PrintNormalFloat<Type, largeUnits>(sink, totalDigits, flExponent, flMantissa, style, radix, upperCase, dataPackages);
+			else if constexpr (largeUnits < exactUnits)
 				detail::PrintNormalFloat<Type, 0>(sink, totalDigits, flExponent, flMantissa, style, radix, upperCase, dataPackages);
 		}
 	}

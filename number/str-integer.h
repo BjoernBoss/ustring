@@ -119,13 +119,8 @@ namespace str {
 				str::CodepointTo<str::CodeError::nothing>(sink, U'-', 1);
 
 			/* check if a prefix should be added */
-			if (addPrefix) {
-				char32_t c = (upperCase ? detail::PrefixUpper : detail::PrefixLower)[radix];
-				if (c != U'_') {
-					str::CodepointTo<str::CodeError::nothing>(sink, U'0', 1);
-					str::CodepointTo<str::CodeError::nothing>(sink, c, 1);
-				}
-			}
+			if (addPrefix)
+				detail::PrintPrefix(sink, radix, upperCase);
 
 			/* write the additional null-digits out */
 			if (count < digitCount)
