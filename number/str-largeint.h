@@ -105,17 +105,34 @@ namespace str {
 			return out;
 		}
 		template <size_t Units>
-		constexpr void LargeMul(detail::LargeInt<Units>& a, detail::PackType b) {
-			/* check if one of the values is null */
-			if (a.size == 0 || b == 0) {
-				a.size = 0;
+		constexpr void LargeMulAdd(detail::LargeInt<Units>& a, detail::PackType mul, detail::PackType add) {
+			/* check if the product is null, in which case only the value to be added remains */
+			if (a.size == 0 || mul == 0) {
+				a.data[0] = add;
+				a.size = (add == 0 ? 0 : 1);
 				a.nulls = 0;
 				return;
 			}
 
-			/* count the leading nulls of a and compute its actual size */
+			/* check if the added value needs to be inserted into the null-values of the large integer */
+			if (a.size + a.nulls >= a.capacity)
+				add = 0;
+			else if (add != 0 && a.nulls > 0) {
+				for (uint32_t i = a.size; i > 0; --i)
+					a.data[i - 1 + a.nulls] = a.data[i - 1];
+				for (uint32_t i = 0; i < a.nulls; ++i)
+					a.data[i] = 0;
+				a.size += a.nulls;
+				a.nulls = 0;
+			}
+
+			/* check if anything remains to be done */
+			if (mul == 1 && add == 0)
+				return;
+
+			/* count the leading nulls of a and compute its actual size (leading nulls are required if addition is performed) */
 			uint32_t aOff = 0;
-			while (a.data[aOff] == 0)
+			if (add == 0) while (a.data[aOff] == 0)
 				++aOff;
 			uint32_t aSize = a.size - aOff;
 
@@ -125,31 +142,18 @@ namespace str {
 			bool skip = (a.size > a.capacity);
 
 			/* perform the actual multiplication into the output (cannot overwrite used data, as it first reads from a, then writes, and aOff can at most be positive) */
-			detail::PackType carry = 0;
+			detail::PackType carry = add;
 			if (skip) {
 				a.size = a.capacity;
 				++a.nulls;
-				carry = detail::PackType((detail::WidePackType(b) * a.data[aOff]) >> detail::PackBits);
+				carry = detail::PackType((detail::WidePackType(mul) * a.data[aOff]) >> detail::PackBits);
 				++aOff;
 				--aSize;
 			}
 
-#ifdef _MSC_VER
-#pragma warning(push)
-			/* [Reading invalid data from 'a.data']:
-			*	aOff + (aSize - 1) cannot become larger than a.capacity, as aSize = a.size - aOff (aSize + aOff = a.size)
-			*	and further if a skip occurs, aOff is increased, but aSize is decreased again */
-#pragma warning(disable : 6385)
-
-			/* [Buffer overrun while writing to 'a.data']:
-			*	Cannot overrun as aSize can at most be (a.capacity - 1), as aSize = a.capacity
-			*	would trigger a skip, which would again reduce aSize by one */
-#pragma warning(disable : 6386)
-#endif
-
 			/* iterate over the elements of a and perform the multiplication */
 			for (uint32_t i = 0; i < aSize; ++i) {
-				detail::WidePackType value = detail::WidePackType(b) * a.data[aOff + i] + carry;
+				detail::WidePackType value = detail::WidePackType(mul) * a.data[aOff + i] + carry;
 
 				/* write the value to the output and update the shift */
 				a.data[i] = detail::PackType(value);
@@ -158,9 +162,6 @@ namespace str {
 
 			/* write the remainder of the carry to the output */
 			a.data[aSize] = carry;
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
 
 			/* clip any trailing nulls in the output (cannot underflow as value cannot be null) */
 			while (a.data[a.size - 1] == 0)
@@ -390,7 +391,7 @@ namespace str {
 			}
 
 			/* perform the small multiplication and return the value */
-			detail::LargeMul<Units>(out, scaleUp);
+			detail::LargeMulAdd<Units>(out, scaleUp, 0);
 			return out;
 		}
 		template <size_t Units>
@@ -400,7 +401,7 @@ namespace str {
 			/* compute the shift to be applied to the nulls itself and multiply the rest with the remainder */
 			out.nulls += (e / detail::PackBits);
 			if ((e %= detail::PackBits) > 0)
-				detail::LargeMul<Units>(out, detail::PackType(0x01) << e);
+				detail::LargeMulAdd<Units>(out, detail::PackType(0x01) << e, 0);
 			return out;
 		}
 		template <size_t Units>

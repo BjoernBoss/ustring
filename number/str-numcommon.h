@@ -3,6 +3,7 @@
 #pragma once
 
 #include "../common/str-common.h"
+#include "../coding/str-coding.h"
 
 #include <bit>
 #include <tuple>

@@ -253,7 +253,7 @@ namespace str {
 		}
 
 		template <class Type, size_t Units>
-		constexpr std::pair<Type, int8_t> ConstructFloat(uint64_t mantissa, uint8_t manShift, int32_t exponent, uint32_t radix, bool hexFloat, bool trailIsNull) {
+		constexpr std::pair<Type, int8_t> ConstructFloat(uint64_t mantissa, uint8_t manShift, int32_t exponent, uint32_t radix, bool hexFloat, bool trailIsNull, uint32_t capacity) {
 			uint64_t flMantissa = 0, flTail = 0;
 			int flExponent = 0;
 
@@ -271,7 +271,7 @@ namespace str {
 				int32_t manDigits = std::bit_width(mantissa);
 
 				/* construct the numerator and denominator of the large type used to compute the final bits */
-				detail::LargeInt<Units> numerator = detail::LargeLoad<Units>(mantissa, uint32_t(Units)), denominator = detail::LargeLoad<Units>(1, uint32_t(Units));
+				detail::LargeInt<Units> numerator = detail::LargeLoad<Units>(mantissa, capacity), denominator = detail::LargeLoad<Units>(1, capacity);
 				flExponent += manDigits;
 				if (flExponent > 0)
 					denominator = detail::LargePow<Units>(denominator, 2, uint32_t(flExponent));
@@ -287,7 +287,7 @@ namespace str {
 				do {
 					/* compute the number of bits to extract this iteration and perform the multiply/division */
 					uint32_t numberOfBits = std::min<uint32_t>(requiredBits - fetchedBits, 24);
-					detail::LargeMul<Units>(numerator, detail::PackType(0x01) << numberOfBits);
+					detail::LargeMulAdd<Units>(numerator, detail::PackType(0x01) << numberOfBits, 0);
 					detail::PackType temp = detail::LargeDiv<Units>(numerator, denominator);
 
 					/* check if this is the initial number, in which case any leading bits need to be corrected for */
@@ -551,7 +551,7 @@ namespace str {
 				/* check if the next digits need to be computed and extract the next digit to be used */
 				if (next >= detail::DigitsIn32Bit[radix]) {
 					/* perform the large multiply-division */
-					detail::LargeMul<Units>(numerator, detail::MagnitudeIn32Bit[radix]);
+					detail::LargeMulAdd<Units>(numerator, detail::MagnitudeIn32Bit[radix], 0);
 					detail::PackType intDigits = detail::LargeDiv<Units>(numerator, denominator);
 
 					/* check if the remaining digits are null */
@@ -637,7 +637,7 @@ namespace str {
 					roundValueUp = (digits[next] > roundingDigit);
 				else {
 					/* compare the remainder of the tail to 0.5 */
-					detail::LargeMul<Units>(numerator, 0x02);
+					detail::LargeMulAdd<Units>(numerator, 0x02, 0);
 					bool tailBit = (detail::LargeDiv<Units>(numerator, denominator) != 0);
 
 					/* check if the value should be rounded (exactly half is rounded to even) */

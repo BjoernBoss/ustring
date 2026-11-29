@@ -7,15 +7,6 @@
 #include "str-utf16.h"
 #include "str-utf32.h"
 
-#ifdef _MSC_VER
-#pragma warning(push)
-/* [character cannot be represented in current code page] */
-#pragma warning(disable : 4566)
-
-/* [expression is never evaluated and might have side effects] */
-#pragma warning(disable : 6237)
-#endif
-
 namespace str {
 	static constexpr bool WideIsUtf16 = detail::IsUtf16(L"\U00010000\U0000ff00");
 	static constexpr bool WideIsUtf32 = detail::IsUtf32(L"\U00010000\U0000ff00");
@@ -55,7 +46,3 @@ namespace str {
 		}
 	}
 }
-
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
