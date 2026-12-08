@@ -104,6 +104,19 @@ namespace str {
 			}
 			return out;
 		}
+		template <size_t Units, size_t SUnits>
+		constexpr detail::LargeInt<Units> LargeLoad(const detail::LargeInt<SUnits>& src, uint32_t capacity) {
+			detail::LargeInt<Units> out = detail::LargeLoad<Units>(0, capacity);
+
+			/* copy the source data over (lower data-packages are dropped, if they do not fit into the capacity) */
+			uint32_t shift = (src.size <= out.capacity ? 0 : src.size - out.capacity);
+			std::copy(std::begin(src.data) + shift, std::begin(src.data) + src.size, std::begin(out.data));
+
+			/* update the state itself */
+			out.size = src.size - shift;
+			out.nulls = src.nulls + shift;
+			return out;
+		}
 		template <size_t Units>
 		constexpr void LargeMulAdd(detail::LargeInt<Units>& a, detail::PackType mul, detail::PackType add) {
 			/* check if the product is null, in which case only the value to be added remains */
@@ -467,6 +480,20 @@ namespace str {
 
 			/* perform the default square-multiply algorithm */
 			return detail::LargePowDef<Units>(v, b, e);
+		}
+		template <size_t Units>
+		constexpr void LargeShiftOnce(detail::LargeInt<Units>& n) {
+			if (n.size > 0)
+				++n.nulls;
+		}
+		template <size_t Units>
+		constexpr detail::PackType LargePopTop(detail::LargeInt<Units>& n) {
+			if (n.size == 0)
+				return 0;
+			detail::PackType top = n.data[--n.size];
+			if (n.size == 0)
+				n.nulls = 0;
+			return top;
 		}
 	}
 }

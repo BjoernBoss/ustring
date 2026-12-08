@@ -7,7 +7,6 @@
 
 #include <bit>
 #include <tuple>
-#include <optional>
 #include <cmath>
 #include <cerrno>
 #include <utility>
