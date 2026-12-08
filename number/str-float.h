@@ -275,11 +275,11 @@ namespace str {
 			}
 
 			/* loop until the required number of mantissa-bits have been extracted (mantissa itself plus one pack for tail rounding precision) */
-			size_t bitsMissing = bitsRequired, bitsTail = 0;
+			size_t bitsMissing = bitsRequired, bitsTail = 0, magnitude = (powerOfTwo ? size_t(numerator.nulls) + numerator.size + 1 : 0);
 			while (true) {
 				/* extract the next pack of bits by shifting/dividing */
 				detail::LargeShiftOnce<Units>(numerator);
-				uint64_t temp = (powerOfTwo ? detail::LargePopTop<Units>(numerator) : detail::LargeDiv<Units>(numerator, denominator));
+				uint64_t temp = (powerOfTwo ? detail::LargePopTop<Units>(numerator, magnitude) : detail::LargeDiv<Units>(numerator, denominator));
 				size_t bitsCount = detail::PackBits;
 
 				/* check if this is the initial number, in which case the bits depend on the actual extracted value, and
@@ -329,9 +329,9 @@ namespace str {
 				if (dropped > 64)
 					roundingBit = false, tailIsNull = false;
 				else {
-					roundingBit = ((mantissa >> (dropped - 1)) & 0x01) != 0;
-					if (dropped > 1 && (mantissa << (65 - dropped)) != 0)
+					if (roundingBit || (dropped > 1 && (mantissa << (65 - dropped)) != 0))
 						tailIsNull = false;
+					roundingBit = ((mantissa >> (dropped - 1)) & 0x01) != 0;
 				}
 				mantissa = (dropped >= 64 ? 0 : (mantissa >> dropped));
 				exponent += dropped;
@@ -421,8 +421,8 @@ namespace str {
 						break;
 
 					/* helper to compute the number of data-packages, for which the transformation is exact (two more data-packs for the partial packs and as scratch-pad) */
-					const auto getPackageCount = [](size_t mantissa, int64_t exponent, size_t radix) -> size_t {
-						return size_t(detail::NumAbs(double(exponent) * detail::LogBase2[radix]) / detail::PackBits) + mantissa + 2;
+					const auto getPackageCount = [](size_t mPacks, int64_t exp, size_t r) -> size_t {
+						return size_t(detail::NumAbs(double(exp) * detail::LogBase2[r]) / detail::PackBits) + mPacks + 2;
 					};
 
 					/* check if no information of the mantissa were discarded and the entire integer was
@@ -504,7 +504,7 @@ namespace str {
 				topBit -= dropped;
 
 				/* check if the value should be rounded up and if the rounding will overflow the topmost bit */
-				if (detail::RoundToNearestRoundUp((flMantissa & 0x01) != 0, (droppedBits >> 63) != 0, (droppedBits << 1) != 0)) {
+				if (detail::RoundToNearestRoundUp((flMantissa & 0x01) != 0, (droppedBits >> 63) != 0, (droppedBits << 1) == 0)) {
 					++flMantissa;
 					if (((flMantissa >> topBit) & 0x01) == 0)
 						++topBit;
