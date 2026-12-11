@@ -86,9 +86,6 @@ namespace str {
 			std::max<uint32_t>({ detail::AsciiDigitMap[U'n'], detail::AsciiDigitMap[U'a'], detail::AsciiDigitMap[U'n'] })
 		);
 
-
-
-
 		struct ParsedMantissa {
 			intptr_t baseShift = 0;
 			size_t unused = 0;
@@ -250,7 +247,7 @@ namespace str {
 			return { totalConsumed + consumed, value, int8_t(overflow ? (negative ? -1 : 1) : 0) };
 		}
 		template <size_t Units>
-		constexpr detail::TransformedFloat TransformFloat(const detail::LargeInt<Units>& mantissa, int64_t exponent, size_t radix, size_t bitsRequired, bool tailIsNull) {
+		constexpr detail::TransformedFloat TransformFloat(const detail::LargeInt<Units>& mantissa, int64_t exponent, size_t radix, size_t bitsRequired, bool tailIsNull, std::pair<detail::LargeInt<Units>, uint32_t>* remainder) {
 			static_assert(sizeof(detail::TransformedFloat::mantissa) * 8 >= detail::PackBits, "Mantissa must fit at least one pack");
 			static_assert(sizeof(detail::TransformedFloat::tail) * 8 == detail::PackBits, "Tail must fit at exactly one pack");
 			detail::TransformedFloat out{};
@@ -273,14 +270,16 @@ namespace str {
 				else if (exponent < 0)
 					denominator = detail::LargePow<Units>(denominator, uint32_t(radix), uint32_t(-exponent));
 			}
+			size_t totalShifts = (out.exponent < 0 ? size_t(-out.exponent) : 0);
 
 			/* loop until the required number of mantissa-bits have been extracted (mantissa itself plus one pack for tail rounding precision) */
-			size_t bitsMissing = bitsRequired, bitsTail = 0, magnitude = (powerOfTwo ? size_t(numerator.nulls) + numerator.size + 1 : 0);
+			size_t bitsMissing = bitsRequired, bitsTail = 0, magnitude = (powerOfTwo ? size_t(detail::LargeMagnitude<Units>(numerator)) : 0);
 			while (true) {
 				/* extract the next pack of bits by shifting/dividing */
 				detail::LargeShiftOnce<Units>(numerator);
-				uint64_t temp = (powerOfTwo ? detail::LargePopTop<Units>(numerator, magnitude) : detail::LargeDiv<Units>(numerator, denominator));
+				uint64_t temp = (powerOfTwo ? detail::LargePopTop<Units>(numerator, uint32_t(magnitude)) : detail::LargeDiv<Units>(numerator, denominator));
 				size_t bitsCount = detail::PackBits;
+				totalShifts += detail::PackBits;
 
 				/* check if this is the initial number, in which case the bits depend on the actual extracted value, and
 				*	the exponent might need to be updated to match the actual bits again (due to division imprecisions) */
@@ -313,6 +312,14 @@ namespace str {
 			/* patch the exponent to be updated to the already read mantissa, and update the tail-remainder flag */
 			out.exponent -= int64_t(bitsRequired);
 			out.tailIsNull = (out.tailIsNull && tailIsNull && numerator.size == 0);
+
+			/* check if the remainder should be preserved and re-align it to the package boundary, which implicitly turns it
+			*	into the fraction (remainder / magnitude), which describes the normalized distance between the actual mantissa
+			*	to the next bit-extraction boundary (the magnitude is the number of data-packages of the up-aligned fraction) */
+			if (remainder != nullptr) {
+				remainder->first = detail::LargePow<Units>(numerator, 2, uint32_t(detail::PackBits - (totalShifts % detail::PackBits)));
+				remainder->second = uint32_t(totalShifts / detail::PackBits) + 1;
+			}
 			return out;
 		}
 		template <class Type>
@@ -414,7 +421,7 @@ namespace str {
 				}
 
 				/* try to transform the parsed state into a binary representation */
-				detail::TransformedFloat transformed = detail::TransformFloat<detail::ParseFloatSmallUnits>(mantissa, exponent, (hexFloat ? 2 : radix), size_t(Limits::digits), parsedMantissa.tailIsNull);
+				detail::TransformedFloat transformed = detail::TransformFloat<detail::ParseFloatSmallUnits>(mantissa, exponent, (hexFloat ? 2 : radix), size_t(Limits::digits), parsedMantissa.tailIsNull, nullptr);
 				do {
 					/* check if the radix is a power of two, in which case the result is always precise */
 					if (hexFloat || (radix & (radix - 1)) == 0)
@@ -440,9 +447,13 @@ namespace str {
 					if (topBit > Limits::max_exponent + 1 || topBit < Limits::min_exponent - Limits::digits - 1)
 						break;
 
-					/* compute the number of bits to hold all digits of the mantissa, limited by the largest mantissa, which
-					*	can still affect the rounding of the type (two more data-packs for the partial packs and as scratch-pad) */
-					double fullMantissa = std::min<double>(double(parsedMantissa.consumed) * detail::LogBase2[radix], (Limits::digits + 1 - Limits::min_exponent) * detail::LogBase2[radix] + Limits::min_exponent);
+					/* compute the number of bits to hold all digits of the mantissa, limited by the largest mantissa, which can still affect the
+					*	rounding of the type (for even radix, longest center of two floats, otherwise mantissa must only exceed the largest exponent
+					*	and the extracted bits to decide center correctly; two more data-packs for the partial packs and as scratch-pad) */
+					bool oddRadix = ((radix & 0x01) != 0);
+					double fullMantissa = std::min<double>(double(parsedMantissa.consumed) * detail::LogBase2[radix], oddRadix ?
+						std::max<double>(Limits::max_exponent, Limits::digits + 3 * detail::PackBits) :
+						((Limits::digits + 1 - Limits::min_exponent) * detail::LogBase2[radix] + Limits::min_exponent));
 					size_t fullPackages = size_t(fullMantissa / detail::PackBits) + 2;
 
 					/* setup the new larger mantissa and parse the remainder of the characters into it */
@@ -451,13 +462,51 @@ namespace str {
 						std::basic_string_view<ChType> unused = view.substr(parsedMantissa.unused, parsedMantissa.consumed - parsedMantissa.unused);
 						dec = str::GetAscii<str::CodeError::nothing>(unused);
 						detail::ParsedMantissa continued = detail::ParseMantissa<ChType, 0>(unused, radix, dec, large, fullPackages);
+						parsedMantissa.unused += continued.unused;
 						parsedMantissa.tailIsNull = continued.tailIsNull;
 						exponent += continued.baseShift;
 					}
 
-					/* transform the value again, using the number of data-packages, for which the transformation is exact */
-					large = detail::LargeLoad<0>(large, uint32_t(getPackageCount(large.size, exponent, radix)));
-					transformed = detail::TransformFloat<0>(large, exponent, radix, size_t(Limits::digits), parsedMantissa.tailIsNull);
+					/* transform the value again, using the number of data-packages, which extracts all necessary information for correct rounding and
+					*	check if any digits remain, which may be relevant for rounding (only for odd radixes, which contain a fractional component) */
+					large = detail::LargeLoad<0>(large, uint32_t(getPackageCount(large.nulls + large.size, exponent, radix)));
+					transformed = detail::TransformFloat<0>(large, exponent, radix, size_t(Limits::digits), parsedMantissa.tailIsNull, nullptr);
+					if (parsedMantissa.tailIsNull || !oddRadix || exponent >= 0)
+						break;
+
+					/* create the current and the next-closest value and check if they round identically, in which case the tail cannot affect them anymore */
+					std::pair<detail::LargeInt<0>, uint32_t> remainder{};
+					std::pair<Type, int8_t> lValue = detail::ConstructFloat<Type>(transformed.mantissa, transformed.exponent, transformed.tail, transformed.tailIsNull);
+					detail::LargeMulAdd<0>(large, 1, 1);
+					detail::TransformedFloat upper = detail::TransformFloat<0>(large, exponent, radix, size_t(Limits::digits), true, &remainder);
+					if (lValue == detail::ConstructFloat<Type>(upper.mantissa, upper.exponent, upper.tail, upper.tailIsNull))
+						break;
+
+					/* the center of the two floats must lie between the two mantissas, in which case the remainder (encodes the distance of the upper mantissa
+					*	above the center, as fraction of the last digit of the mantissa) can be used to produce the digits of the center, which the remaining source
+					*	digits can be compared to to determine the rounding direction (given the distance to the upper mantissa, the digits are inverted to produce
+					*	the source digits; if all digits match, round towards the lower value as the provided string is then less than the center) */
+					std::basic_string_view<ChType> tail = view.substr(parsedMantissa.unused, parsedMantissa.consumed - parsedMantissa.unused);
+					while (true) {
+						/* find the next immediate digit to use (only focus on digits - i.e. skip potential fractional points) */
+						dec = str::GetAscii<str::CodeError::nothing>(tail);
+						if (dec.cp == str::Invalid)
+							break;
+						tail = tail.substr(dec.consumed);
+						size_t digit = detail::AsciiDigitMap[dec.cp];
+						if (digit >= radix)
+							continue;
+
+						/* extract the next digit of the remainder (in the top package), invert it to be the digit of the center,
+						*	and check if it diverges from the string, in which case the rounding direction has been identified */
+						detail::LargeMulAdd<0>(remainder.first, detail::PackType(radix), 0);
+						size_t center = radix - 1 - detail::LargePopTop<0>(remainder.first, remainder.second);
+						if (center == digit)
+							continue;
+						if (digit > center)
+							transformed = upper;
+						break;
+					}
 				} while (false);
 
 				/* construct the final value and check if a valid result has been found */
@@ -488,7 +537,6 @@ namespace str {
 				str::CodepointTo<str::CodeError::nothing>(sink, digit, size_t(count));
 			digitsBeforePoint -= count;
 		}
-
 		constexpr void PrintHexFloat(auto& sink, intptr_t totalDigits, int32_t flExponent, uint64_t flMantissa, str::FloatStyle style, bool upperCase) {
 			/* write out the first implicit 1 and patch the digit count */
 			str::CodepointTo<str::CodeError::nothing>(sink, U'1', 1);
@@ -552,7 +600,6 @@ namespace str {
 			/* write the exponent to the sink */
 			detail::PrintInteger<uint32_t>(sink, uint32_t(flExponent), 10, 1, false, upperCase);
 		}
-
 		template <class Type, size_t Units>
 		constexpr void PrintNormalFloat(auto& sink, intptr_t totalDigits, int32_t rawExponent, uint64_t flMantissa, str::FloatStyle style, uint32_t radix, bool upperCase, uint32_t capacity) {
 			/* compute the exponent, which can be off by one due to it being computed on the largest potential value, based
@@ -768,7 +815,6 @@ namespace str {
 			/* write the exponent to the sink */
 			detail::PrintInteger<uint32_t>(sink, uint32_t(flExponent), radix, 2, false, upperCase);
 		}
-
 		template <class Type>
 		constexpr void PrintFloat(auto& sink, Type num, str::FloatStyle style, uint32_t radix, size_t precision, bool addPrefix, bool upperCase, bool hexFloat) {
 			static_assert(detail::CheckFloatRequirements<Type>());

@@ -487,9 +487,9 @@ namespace str {
 				++n.nulls;
 		}
 		template <size_t Units>
-		constexpr detail::PackType LargePopTop(detail::LargeInt<Units>& n, uint32_t units) {
+		constexpr detail::PackType LargePopTop(detail::LargeInt<Units>& n, uint32_t magnitude) {
 			/* check if the given top is valid, otherwise its an implicit null */
-			if (n.size == 0 || n.nulls + n.size < units)
+			if (n.size == 0 || n.nulls + n.size <= magnitude)
 				return 0;
 			detail::PackType top = n.data[--n.size];
 
@@ -499,6 +499,10 @@ namespace str {
 			if (n.size == 0)
 				n.nulls = 0;
 			return top;
+		}
+		template <size_t Units>
+		constexpr uint32_t LargeMagnitude(const detail::LargeInt<Units>& n) {
+			return n.nulls + n.size;
 		}
 	}
 }
