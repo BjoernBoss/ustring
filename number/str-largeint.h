@@ -181,6 +181,39 @@ namespace str {
 				--a.size;
 		}
 		template <size_t Units>
+		constexpr int LargeScaledCompare(const detail::LargeInt<Units>& a, detail::PackType aScale, const detail::LargeInt<Units>& b, detail::PackType bScale, const detail::LargeInt<Units>& t, detail::PackType tScale) {
+			/* compute the range of data-packages covered by the values */
+			uint32_t low = std::min<uint32_t>({ a.nulls, b.nulls, t.nulls }), top = std::max<uint32_t>({ a.nulls + a.size, b.nulls + b.size, t.nulls + t.size });
+
+			/* compute sign(a * aScale + b * bScale - t * tScale) by walking over the data
+			*	packages, scaling each number individually, and computing the walking sum */
+			uint64_t aWalk = 0, bWalk = 0, tWalk = 0;
+			int64_t walker = 0;
+			detail::PackType dropped = 0;
+			for (uint32_t i = low; i < top; ++i) {
+				/* compute the scaled values and update the walking result over them */
+				if (i - a.nulls < a.size)
+					aWalk += uint64_t(a.data[i - a.nulls]) * aScale;
+				if (i - b.nulls < b.size)
+					bWalk += uint64_t(b.data[i - b.nulls]) * bScale;
+				if (i - t.nulls < t.size)
+					tWalk += uint64_t(t.data[i - t.nulls]) * tScale;
+				walker += int64_t(detail::PackType(aWalk)) + int64_t(detail::PackType(bWalk)) - int64_t(detail::PackType(tWalk));
+				aWalk >>= detail::PackBits, bWalk >>= detail::PackBits, tWalk >>= detail::PackBits;
+
+				/* check if the dropped difference was non-null */
+				dropped |= detail::PackType(walker);
+				walker >>= detail::PackBits;
+			}
+
+			/* add the final result together and check if a difference remains, which carries
+			*	the sign, and otherwise the value was >= 0 and the dropped bits map to which */
+			walker += int64_t(aWalk) + int64_t(bWalk) - int64_t(tWalk);
+			if (walker != 0)
+				return (walker < 0 ? -1 : 1);
+			return (dropped != 0 ? 1 : 0);
+		}
+		template <size_t Units>
 		constexpr detail::LargeInt<Units> LargeMul(const detail::LargeInt<Units>& a, const detail::LargeInt<Units>& b) {
 			detail::LargeInt<Units> out = detail::LargeLoad<Units>(0, a.capacity);
 
