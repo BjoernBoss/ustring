@@ -16,25 +16,36 @@
 */
 namespace str {
 	/*
+	*	format:  fixed: 100.00; scientific: 1.0000e+02
+	*	digits:  full: 100.000; short: 100
+	*	tail:    int: 100; dot: 100.; frac; 100.0
+	*
 	*	general: fixed or scientific, depending on precision and magnitude of number
-	*	example: fixed: 100.00; scientific: 1.0000e+02
-	*	example: full: 10.0000; trim: 10.0; short: 10
 	*/
 	enum class FloatStyle : uint8_t {
-		generalFull,
-		generalTrim,
-		generalShort,
-		fixedFull,
-		fixedTrim,
-		fixedShort,
-		scientificFull,
-		scientificTrim,
-		scientificShort,
+		fixedFullInt,
+		fixedFullDot,
+		fixedFullFrac,
+		fixedShortInt,
+		fixedShortDot,
+		fixedShortFrac,
+		scientificFullInt,
+		scientificFullDot,
+		scientificFullFrac,
+		scientificShortInt,
+		scientificShortDot,
+		scientificShortFrac,
+		generalFullInt,
+		generalFullDot,
+		generalFullFrac,
+		generalShortInt,
+		generalShortDot,
+		generalShortFrac,
 
 		/* common mappings */
-		general = generalShort,
-		scientific = scientificFull,
-		fixed = fixedFull
+		general = generalShortInt,
+		scientific = scientificFullInt,
+		fixed = fixedFullInt
 	};
 
 	/* use the shortest precision, which selects the smallest number of digits, which still parse back to the identical value */
@@ -50,15 +61,26 @@ namespace str {
 	};
 
 	namespace detail {
-		enum class FloatFamily : uint8_t {
-			general,
-			fixed,
-			scientific
+		enum class DigitsMode : uint8_t {
+			shortest,
+			provided,
+			afterPoint
 		};
 		enum class FloatTail : uint8_t {
-			full,
-			trim,
-			minimal
+			integer,
+			dot,
+			fraction
+		};
+		struct FloatFormat {
+			uint32_t radix = 0;
+			detail::FloatTail tail = detail::FloatTail::fraction;
+			bool fullDigits = false;
+			bool scientific = false;
+			bool general = false;
+			bool significance = false;
+			bool upperCase = false;
+			bool prefix = false;
+			bool hexFloat = false;
 		};
 
 		/* check the type requirements (to ensure the type meets the libraries expectations) */
@@ -556,7 +578,7 @@ namespace str {
 				str::CodepointTo<str::CodeError::nothing>(sink, digit, size_t(count));
 			digitsBeforePoint -= count;
 		}
-		constexpr void PrintHexFloat(auto& sink, intptr_t totalDigits, int32_t flExponent, uint64_t flMantissa, detail::FloatTail styleTail, bool upperCase) {
+		constexpr void PrintHexFloat(auto& sink, intptr_t totalDigits, int32_t flExponent, uint64_t flMantissa, detail::FloatFormat fmt) {
 			/* patch the digit count by the first implicit 1 */
 			char32_t leading = U'1';
 			--totalDigits;
@@ -585,7 +607,7 @@ namespace str {
 			flExponent += topBit;
 
 			/* write the digits out (no need to keep track of last-digits, only of nulls) */
-			const char32_t* digitSet = (upperCase ? detail::DigitUpper : detail::DigitLower);
+			const char32_t* digitSet = (fmt.upperCase ? detail::DigitUpper : detail::DigitLower);
 			intptr_t delayed = 0, digitsBeforePoint = 0;
 			for (intptr_t i = 0; i < totalDigits; ++i) {
 				topBit -= 4;
@@ -607,20 +629,24 @@ namespace str {
 				}
 			}
 
-			/* check if remaining nulls need to be written out */
-			if (styleTail == detail::FloatTail::full)
+			/* check if remaining nulls need to be written out and if a tail needs to be written out */
+			if (fmt.fullDigits)
 				detail::FlushFloatDigits(sink, U'0', delayed, digitsBeforePoint);
-			else if (styleTail == detail::FloatTail::trim && digitsBeforePoint >= 0)
-				detail::FlushFloatDigits(sink, U'0', digitsBeforePoint + 1, digitsBeforePoint);
+			if (digitsBeforePoint >= 0) {
+				if (fmt.tail == detail::FloatTail::fraction)
+					detail::FlushFloatDigits(sink, U'0', digitsBeforePoint + 1, digitsBeforePoint);
+				else if (fmt.tail == detail::FloatTail::dot)
+					str::CodepointTo<str::CodeError::nothing>(sink, U'.', 1);
+			}
 
 			/* write the exponent out */
-			str::CodepointTo<str::CodeError::nothing>(sink, upperCase ? U'P' : U'p', 1);
+			str::CodepointTo<str::CodeError::nothing>(sink, fmt.upperCase ? U'P' : U'p', 1);
 			str::CodepointTo<str::CodeError::nothing>(sink, flExponent < 0 ? U'-' : U'+', 1);
 			if (flExponent < 0)
 				flExponent = -flExponent;
 
 			/* write the exponent to the sink */
-			detail::PrintInteger<uint32_t>(sink, uint32_t(flExponent), 10, 1, false, upperCase);
+			detail::PrintInteger<uint32_t>(sink, uint32_t(flExponent), 10, 1, false, fmt.upperCase);
 		}
 		template <class Type, size_t Units>
 		constexpr std::pair<intptr_t, bool> ShortestFloatDigits(detail::LargeInt<Units>& numerator, detail::LargeInt<Units>& denominator, detail::LargeInt<Units>& distance, uint8_t* digits, size_t& produced, intptr_t maxDigits, int32_t rawExponent, uint64_t flMantissa, uint32_t radix) {
@@ -683,30 +709,30 @@ namespace str {
 			}
 		}
 		template <class Type, size_t Units>
-		constexpr void PrintNormalFloat(auto& sink, intptr_t totalDigits, bool afterPoint, bool shortest, int32_t rawExponent, uint64_t flMantissa, uint32_t radix, detail::FloatFamily styleFamily, detail::FloatTail styleTail, bool upperCase, uint32_t capacity) {
+		constexpr void PrintNormalFloat(auto& sink, intptr_t totalDigits, detail::DigitsMode digitsMode, int32_t rawExponent, uint64_t flMantissa, detail::FloatFormat fmt, uint32_t capacity) {
 			/* compute the exponent, which can be off by one due to it being computed on the largest potential value, based
 			*	on the exponent, but the logarithm might be imprecise (cannot overflow as the value can at most shrink) */
-			int32_t flExponent = int32_t(std::ceil(rawExponent / detail::LogBase2[radix]));
+			int32_t flExponent = int32_t(std::ceil(rawExponent / detail::LogBase2[fmt.radix]));
 
 			/* decrease the exponent already by one, as the upcoming test for the first digits to
 			*	correct the exponent would otherwise have to perform an additional multiplication */
 			--flExponent;
 
 			/* setup the numerator and denominator to be used for the digit generation (one of the exponents will be positive) */
-			detail::LargeInt<Units> numerator = detail::LargeLoad<Units>(shortest ? 1 : flMantissa, capacity), denominator = detail::LargeLoad<Units>(1, capacity), distance;
+			detail::LargeInt<Units> numerator = detail::LargeLoad<Units>(digitsMode == detail::DigitsMode::shortest ? 1 : flMantissa, capacity), denominator = detail::LargeLoad<Units>(1, capacity), distance;
 			rawExponent -= std::numeric_limits<Type>::digits;
 			if (rawExponent > 0)
 				numerator = detail::LargePow<Units>(numerator, 2, uint32_t(rawExponent));
 			else if (rawExponent < 0)
 				denominator = detail::LargePow<Units>(denominator, 2, uint32_t(-rawExponent));
 			if (flExponent > 0)
-				denominator = detail::LargePow<Units>(denominator, radix, uint32_t(flExponent));
+				denominator = detail::LargePow<Units>(denominator, fmt.radix, uint32_t(flExponent));
 			else if (flExponent < 0)
-				numerator = detail::LargePow<Units>(numerator, radix, uint32_t(-flExponent));
+				numerator = detail::LargePow<Units>(numerator, fmt.radix, uint32_t(-flExponent));
 
 			/* check if the shortest digits should be used, in which case the numerator only encodes the lowest mantissa
 			*	bit and first needs to be scaled by the actual mantissa (distance used for shortest-digit detection) */
-			if (shortest) {
+			if (digitsMode == detail::DigitsMode::shortest) {
 				std::swap(numerator, distance);
 				numerator = detail::LargeMul<Units>(distance, detail::LargeLoad<Units>(flMantissa, capacity));
 			}
@@ -721,45 +747,44 @@ namespace str {
 			*	for initial multiplication, as the exponent has already been decreased by one) */
 			detail::PackType expPatchTest = detail::LargeDiv<Units>(numerator, denominator);
 			if (expPatchTest != 0) {
-				flExponent += (expPatchTest >= radix ? 2 : 1);
+				flExponent += (expPatchTest >= fmt.radix ? 2 : 1);
 
 				/* extract the already produced digits */
-				if (expPatchTest >= radix)
-					digits[digitsEnd++] = uint8_t(expPatchTest / radix);
-				digits[digitsEnd++] = uint8_t(expPatchTest % radix);
+				if (expPatchTest >= fmt.radix)
+					digits[digitsEnd++] = uint8_t(expPatchTest / fmt.radix);
+				digits[digitsEnd++] = uint8_t(expPatchTest % fmt.radix);
 			}
 
 			/* check if the digits are relative to the point, in which case the exponent defines the number
 			*	of significant digits (if the value lies below the significant digits, it will just be null) */
-			bool forceZero = (afterPoint && (totalDigits += flExponent) < 0);
+			bool forceZero = (digitsMode == detail::DigitsMode::afterPoint && (totalDigits += flExponent) < 0);
 			if (forceZero)
 				flExponent -= int32_t(totalDigits);
 
 			/* check whether or not the scientific mode should be used */
-			bool scientific = (styleFamily == detail::FloatFamily::scientific);
-			intptr_t generalMaxFixedExponent = totalDigits + (shortest ? 0 : 1);
-			if (styleFamily == detail::FloatFamily::general)
-				scientific = (flExponent >= generalMaxFixedExponent || flExponent <= detail::GeneralMinFixedExponent);
+			intptr_t generalMaxFixedExponent = totalDigits + (digitsMode == detail::DigitsMode::shortest ? 0 : 1);
+			if (fmt.general)
+				fmt.scientific = (flExponent >= generalMaxFixedExponent || flExponent <= detail::GeneralMinFixedExponent);
 
 			/* check if the shortest digits should be used, in which case the digits are produced ahead of time and the new final length is evaluated */
-			if (shortest) {
-				const auto [shortestDigits, round] = detail::ShortestFloatDigits<Type, Units>(numerator, denominator, distance, digits, digitsEnd, totalDigits, rawExponent, flMantissa, radix);
+			if (digitsMode == detail::DigitsMode::shortest) {
+				const auto [shortestDigits, round] = detail::ShortestFloatDigits<Type, Units>(numerator, denominator, distance, digits, digitsEnd, totalDigits, rawExponent, flMantissa, fmt.radix);
 				totalDigits = shortestDigits, roundUp = round;
 			}
 
 			/* setup the visual properties of the string formatting from the style */
-			intptr_t digitsBeforePoint = (scientific ? 1 : std::max<intptr_t>(1, flExponent));
-			const char32_t* digitSet = (upperCase ? detail::DigitUpper : detail::DigitLower);
+			intptr_t digitsBeforePoint = (fmt.scientific ? 1 : std::max<intptr_t>(1, flExponent));
+			const char32_t* digitSet = (fmt.upperCase ? detail::DigitUpper : detail::DigitLower);
 
 			/* produce the given number of digits and keep track of trailing lowest/highest digits, in order to remove trailing nulls/handle
 			*	rounding (initialize the state to consider the initial nulls to be added to the output as already encountered) */
 			uint32_t lastDigit = 0, roundingDigit = 0;
-			intptr_t delayed = (scientific || flExponent > 0 ? 0 : intptr_t(flExponent - 1));
+			intptr_t delayed = (fmt.scientific || flExponent > 0 ? 0 : intptr_t(flExponent - 1));
 			if (!forceZero) for (intptr_t i = 0;; ++i) {
 				/* check if the next digits need to be computed and extract the next digit to be used */
 				if (next >= digitsEnd) {
 					/* perform the large multiply-division */
-					detail::LargeMulAdd<Units>(numerator, detail::MagnitudeIn32Bit[radix], 0);
+					detail::LargeMulAdd<Units>(numerator, detail::MagnitudeIn32Bit[fmt.radix], 0);
 					detail::PackType intDigits = detail::LargeDiv<Units>(numerator, denominator);
 
 					/* check if the remaining digits are null */
@@ -770,10 +795,10 @@ namespace str {
 					}
 
 					/* extract the digits from the integer */
-					next = (digitsEnd = detail::DigitsIn32Bit[radix]);
+					next = (digitsEnd = detail::DigitsIn32Bit[fmt.radix]);
 					while (next > 0) {
-						digits[--next] = uint8_t(intDigits % radix);
-						intDigits /= radix;
+						digits[--next] = uint8_t(intDigits % fmt.radix);
+						intDigits /= fmt.radix;
 					}
 				}
 				uint32_t digit = digits[next++];
@@ -790,7 +815,7 @@ namespace str {
 					if (delayed >= 0) {
 						if (i > 0)
 							detail::FlushFloatDigits(sink, digitSet[lastDigit], 1, digitsBeforePoint);
-						detail::FlushFloatDigits(sink, digitSet[radix - 1], delayed, digitsBeforePoint);
+						detail::FlushFloatDigits(sink, digitSet[fmt.radix - 1], delayed, digitsBeforePoint);
 						delayed = -1;
 					}
 					else
@@ -798,7 +823,7 @@ namespace str {
 				}
 
 				/* check if a maximum digit has been encountered, in which case a new chain with a cached last-value can be started */
-				else if (digit >= radix - 1 && (i > 0 || delayed < 0)) {
+				else if (digit >= fmt.radix - 1 && (i > 0 || delayed < 0)) {
 					/* check if the last chain was a chain of nulls */
 					if (delayed < 0) {
 						detail::FlushFloatDigits(sink, U'0', -delayed - 1, digitsBeforePoint);
@@ -816,7 +841,7 @@ namespace str {
 					else {
 						if (i > 0)
 							detail::FlushFloatDigits(sink, digitSet[lastDigit], 1, digitsBeforePoint);
-						detail::FlushFloatDigits(sink, digitSet[radix - 1], delayed, digitsBeforePoint);
+						detail::FlushFloatDigits(sink, digitSet[fmt.radix - 1], delayed, digitsBeforePoint);
 					}
 					lastDigit = digit;
 					delayed = 0;
@@ -825,10 +850,10 @@ namespace str {
 
 			/* check if the value should be rounded up or down (trivial if last digit is not exactly 0.5,
 			*	otherwise it will be decided based on the last digit being odd/the remainder being null) */
-			bool roundValueUp = false, lastIsOdd = (((delayed == 0 ? lastDigit : (delayed > 0 ? radix - 1 : 0)) & 0x01) != 0);
-			if (roundUp || 2 * roundingDigit > radix)
+			bool roundValueUp = false, lastIsOdd = (((delayed == 0 ? lastDigit : (delayed > 0 ? fmt.radix - 1 : 0)) & 0x01) != 0);
+			if (roundUp || 2 * roundingDigit > fmt.radix)
 				roundValueUp = true;
-			else if (2 * roundingDigit == radix) {
+			else if (2 * roundingDigit == fmt.radix) {
 				/* check if the remainder of the tail is zero */
 				while (next < digitsEnd && digits[next] == 0)
 					++next;
@@ -839,7 +864,7 @@ namespace str {
 			}
 
 			/* for and odd radix, half would be an endless chain of middle digits, therefore use the first differing digit to decide the rounding */
-			else if (2 * roundingDigit + 1 == radix) {
+			else if (2 * roundingDigit + 1 == fmt.radix) {
 				while (next < digitsEnd && digits[next] == roundingDigit)
 					++next;
 				if (next < digitsEnd)
@@ -859,31 +884,31 @@ namespace str {
 				if (roundValueUp) {
 					/* check for the edge-case of all digits being the highest-digit, in which case the rounding will be carried
 					*	out of the digits (can only occur for fixed-style floats with at least one digit on the integer side) */
-					if (lastDigit == radix - 1) {
+					if (lastDigit == fmt.radix - 1) {
 						++flExponent;
 						lastDigit = 0;
 
 						/* check if the rounding moved the exponent across a boundary of the general style, in which
 						*	case the style is changed (no digits have been written out yet, as all are delayed) */
-						if (styleFamily == detail::FloatFamily::general && scientific != (flExponent >= generalMaxFixedExponent || flExponent <= detail::GeneralMinFixedExponent)) {
-							scientific = !scientific;
+						if (fmt.general && fmt.scientific != (flExponent >= generalMaxFixedExponent || flExponent <= detail::GeneralMinFixedExponent)) {
+							fmt.scientific = !fmt.scientific;
 							digitsBeforePoint = 1;
-							if (!scientific)
+							if (!fmt.scientific)
 								detail::FlushFloatDigits(sink, U'0', 1 - flExponent, digitsBeforePoint);
 						}
-						else if (!scientific) {
+						else if (!fmt.scientific) {
 							++digitsBeforePoint;
 
 							/* check if the digits are relative to the point, in which
 							*	case the new digit does not replace one of the digits */
-							if (afterPoint)
+							if (digitsMode == detail::DigitsMode::afterPoint)
 								++delayed;
 						}
 					}
 
 					/* check for the edge-case of the rounding being carried into the leading nulls, in which case the
 					*	new digit replaces one of the flipped nulls (unless the digits are relative to the point) */
-					else if (delayed == totalDigits && !afterPoint)
+					else if (delayed == totalDigits && digitsMode != detail::DigitsMode::afterPoint)
 						--delayed;
 
 					/* write the last value out (increased by one) and update the delayed-count as it now contains all flipped nulls */
@@ -894,7 +919,7 @@ namespace str {
 				/* no rounding needs to be performed, in which case all values can just be flushed */
 				else {
 					detail::FlushFloatDigits(sink, digitSet[lastDigit], 1, digitsBeforePoint);
-					detail::FlushFloatDigits(sink, digitSet[radix - 1], delayed, digitsBeforePoint);
+					detail::FlushFloatDigits(sink, digitSet[fmt.radix - 1], delayed, digitsBeforePoint);
 				}
 			}
 			else if (roundValueUp) {
@@ -906,26 +931,30 @@ namespace str {
 
 			/* check if remaining nulls need to be written out (as they have either been delayed or are missing to the decimal point) */
 			intptr_t nulls = 0;
-			if (delayed < 0 && styleTail == detail::FloatTail::full)
+			if (delayed < 0 && fmt.fullDigits)
 				nulls = -delayed;
-			if (nulls <= digitsBeforePoint && styleTail == detail::FloatTail::trim)
+			if (nulls <= digitsBeforePoint && fmt.tail == detail::FloatTail::fraction)
 				nulls = digitsBeforePoint + 1;
-			else if (!scientific && nulls < digitsBeforePoint)
+			else if (!fmt.scientific && nulls < digitsBeforePoint)
 				nulls = digitsBeforePoint;
 			detail::FlushFloatDigits(sink, U'0', nulls, digitsBeforePoint);
 
+			/* check if the point has not been written yet, but is required by the tail */
+			if (fmt.tail == detail::FloatTail::dot && digitsBeforePoint >= 0)
+				str::CodepointTo<str::CodeError::nothing>(sink, U'.', 1);
+
 			/* check if the exponent needs to be written out */
-			if (!scientific)
+			if (!fmt.scientific)
 				return;
-			str::CodepointTo<str::CodeError::nothing>(sink, U"eE^^"[(upperCase ? 0x01 : 0x00) + (radix > 12 ? 0x02 : 0x00)], 1);
+			str::CodepointTo<str::CodeError::nothing>(sink, U"eE^^"[(fmt.upperCase ? 0x01 : 0x00) + (fmt.radix > 12 ? 0x02 : 0x00)], 1);
 			str::CodepointTo<str::CodeError::nothing>(sink, --flExponent < 0 ? U'-' : U'+', 1);
 			flExponent = (flExponent < 0 ? -flExponent : flExponent);
 
 			/* write the exponent to the sink */
-			detail::PrintInteger<uint32_t>(sink, uint32_t(flExponent), radix, 2, false, upperCase);
+			detail::PrintInteger<uint32_t>(sink, uint32_t(flExponent), fmt.radix, 2, false, fmt.upperCase);
 		}
 		template <class Type>
-		constexpr void PrintFloat(auto& sink, Type num, uint32_t radix, size_t precision, bool significance, detail::FloatFamily styleFamily, detail::FloatTail styleTail, bool addPrefix, bool upperCase, bool hexFloat) {
+		constexpr void PrintFloat(auto& sink, Type num, size_t precision, detail::FloatFormat fmt) {
 			static_assert(detail::CheckFloatRequirements<Type>());
 			using Limits = std::numeric_limits<Type>;
 
@@ -936,40 +965,39 @@ namespace str {
 			}
 
 			/* check if a prefix should be added */
-			if (addPrefix)
-				detail::PrintPrefix(sink, radix, upperCase);
+			if (fmt.prefix)
+				detail::PrintPrefix(sink, fmt.radix, fmt.upperCase);
 
 			/* check if the value is a non-finite value and if a special-char needs to be inserted to differentiate it from ordinary numbers */
 			if (!std::isfinite(num)) {
-				if (radix > detail::MaxRadixBeforeSpecialChar)
+				if (fmt.radix > detail::MaxRadixBeforeSpecialChar)
 					str::CodepointTo<str::CodeError::nothing>(sink, U'#', 1);
 				if (std::isinf(num))
-					str::FastcodeAllTo<str::CodeError::nothing>(sink, upperCase ? U"INF" : U"inf");
+					str::FastcodeAllTo<str::CodeError::nothing>(sink, fmt.upperCase ? U"INF" : U"inf");
 				else
-					str::FastcodeAllTo<str::CodeError::nothing>(sink, upperCase ? U"NAN" : U"nan");
+					str::FastcodeAllTo<str::CodeError::nothing>(sink, fmt.upperCase ? U"NAN" : U"nan");
 				return;
 			}
 
 			/* check if the shortest digits should be used and compute the largest number of digits, which can be necessary for the value to
 			*	parse back to itself and otherwise limit the precision to allow it to not overflow a signed intptr_t multiplied by at least 4 */
 			intptr_t totalDigits = 0;
-			bool afterPoint = false, shortest = (precision == str::ShortestPrecision);
-			if (shortest) {
-				totalDigits = intptr_t(std::ceil(Limits::digits / detail::LogBase2[radix])) + 1;
-				if (styleTail == detail::FloatTail::full)
-					styleTail = detail::FloatTail::minimal;
+			detail::DigitsMode digitsMode = (precision == str::ShortestPrecision ? detail::DigitsMode::shortest : detail::DigitsMode::provided);
+			if (digitsMode == detail::DigitsMode::shortest) {
+				totalDigits = intptr_t(std::ceil(Limits::digits / detail::LogBase2[fmt.radix])) + 1;
+				fmt.fullDigits = false;
 			}
 			else {
 				totalDigits = intptr_t(std::min<size_t>(precision, (std::numeric_limits<intptr_t>::max() / 16) + 1));
 
 				/* convert the precision to the number of significant digits (general: already significant digits, but at least one; scientific: one
 				*	digit before the point; fixed: depends on the exponent, and will therefore be resolved once the exponent has been computed) */
-				if (significance || styleFamily == detail::FloatFamily::general)
+				if (fmt.significance || fmt.general)
 					totalDigits = std::max<intptr_t>(1, totalDigits);
-				else if (styleFamily == detail::FloatFamily::scientific)
+				else if (fmt.scientific)
 					++totalDigits;
 				else
-					afterPoint = true;
+					digitsMode = detail::DigitsMode::afterPoint;
 			}
 
 			/* decompose the float into its exponent and mantissa as a pure integer (the exponent must fit into a 32-bit float, as the
@@ -978,31 +1006,36 @@ namespace str {
 			uint64_t flMantissa = uint64_t(std::frexp(num, &exp) * Type(uint64_t(0x01) << (Limits::digits - 1)) * 2);
 			int32_t flExponent = int32_t(exp);
 
-			/* check if the value is null and print the null-representation as fast way out */
-			if (flMantissa == 0) {
-				/* produce the null-string and add the decimal point and chain of remaining nulls */
+			/* check if the value is null, or lies below the rounding digit of the digits after the point (the estimated
+			*	exponent is never smaller than the actual exponent), and print the null-representation as fast way out */
+			if (flMantissa == 0 || (digitsMode == detail::DigitsMode::afterPoint && totalDigits + intptr_t(std::ceil(flExponent / detail::LogBase2[fmt.radix])) < 0)) {
+				/* produce the null-string and add the decimal point and chain of remaining nulls (at least one null for the fraction-tail) */
 				str::CodepointTo<str::CodeError::nothing>(sink, U'0', 1);
-				if (styleTail == detail::FloatTail::trim)
-					totalDigits = 1;
-				else if (!afterPoint)
+				if (!fmt.fullDigits)
+					totalDigits = 0;
+				else if (digitsMode != detail::DigitsMode::afterPoint)
 					--totalDigits;
-				if (styleTail != detail::FloatTail::minimal && totalDigits > 0) {
+				if (totalDigits <= 0 && fmt.tail == detail::FloatTail::fraction)
+					totalDigits = 1;
+				if (totalDigits > 0) {
 					str::CodepointTo<str::CodeError::nothing>(sink, U'.', 1);
 					str::CodepointTo<str::CodeError::nothing>(sink, U'0', size_t(totalDigits));
 				}
+				else if (fmt.tail == detail::FloatTail::dot)
+					str::CodepointTo<str::CodeError::nothing>(sink, U'.', 1);
 
 				/* check if an exponent needs to be added */
-				if (styleFamily == detail::FloatFamily::scientific) {
-					str::CodepointTo<str::CodeError::nothing>(sink, U"eE^^pPpP"[(upperCase ? 0x01 : 0x00) + (radix > 12 ? 0x02 : 0x00) + (hexFloat ? 0x04 : 0x00)], 1);
+				if (fmt.scientific) {
+					str::CodepointTo<str::CodeError::nothing>(sink, U"eE^^pPpP"[(fmt.upperCase ? 0x01 : 0x00) + (fmt.radix > 12 ? 0x02 : 0x00) + (fmt.hexFloat ? 0x04 : 0x00)], 1);
 					str::CodepointTo<str::CodeError::nothing>(sink, U'+', 1);
-					str::CodepointTo<str::CodeError::nothing>(sink, U'0', (hexFloat ? 1 : 2));
+					str::CodepointTo<str::CodeError::nothing>(sink, U'0', (fmt.hexFloat ? 1 : 2));
 				}
 				return;
 			}
 
 			/* check if a hex-string should be produced and dispatch the call to the handler (will always be scientific style) */
-			if (hexFloat) {
-				detail::PrintHexFloat(sink, totalDigits, flExponent - Limits::digits, flMantissa, styleTail, upperCase);
+			if (fmt.hexFloat) {
+				detail::PrintHexFloat(sink, totalDigits, flExponent - Limits::digits, flMantissa, fmt);
 				return;
 			}
 
@@ -1015,19 +1048,19 @@ namespace str {
 			/* select the pack resolution necessary (three additional data-packs for scratch-pad, alignment, and guard; depending on digits and
 			*	rounding-digit; imprecision-correction for large exponents; one mantissa-size to receive enough detail for proper rounding decisions) */
 			int expBits = std::bit_width(uint32_t(detail::NumAbs(flExponent))) * 2;
-			intptr_t limitDigits = (afterPoint ? std::max<intptr_t>(0, totalDigits + intptr_t(std::ceil(flExponent / detail::LogBase2[radix])) + 1) : totalDigits);
-			double digitsBits = std::ceil(double(limitDigits + 1) * detail::LogBase2[radix]);
+			intptr_t limitDigits = (digitsMode == detail::DigitsMode::afterPoint ? std::max<intptr_t>(0, totalDigits + intptr_t(std::ceil(flExponent / detail::LogBase2[fmt.radix])) + 1) : totalDigits);
+			double digitsBits = std::ceil(double(limitDigits + 1) * detail::LogBase2[fmt.radix]);
 			uint32_t dataPackages = uint32_t(std::min<double>(exactUnits, std::ceil((expBits + digitsBits + Limits::digits) / detail::PackBits) + 3));
 
 			/* select the smallest large-integer, which is able to hold the given data packages (will always select one, as
 			*	either the packs fit into the large set, which is less/equal to exact-count, or the packs required are larger
 			*	than the large count, in which case the large count must be less than the exact upper bound) */
 			if (dataPackages <= smallUnits)
-				detail::PrintNormalFloat<Type, smallUnits>(sink, totalDigits, afterPoint, shortest, flExponent, flMantissa, radix, styleFamily, styleTail, upperCase, dataPackages);
+				detail::PrintNormalFloat<Type, smallUnits>(sink, totalDigits, digitsMode, flExponent, flMantissa, fmt, dataPackages);
 			else if (dataPackages <= largeUnits)
-				detail::PrintNormalFloat<Type, largeUnits>(sink, totalDigits, afterPoint, shortest, flExponent, flMantissa, radix, styleFamily, styleTail, upperCase, dataPackages);
+				detail::PrintNormalFloat<Type, largeUnits>(sink, totalDigits, digitsMode, flExponent, flMantissa, fmt, dataPackages);
 			else if constexpr (largeUnits < exactUnits)
-				detail::PrintNormalFloat<Type, 0>(sink, totalDigits, afterPoint, shortest, flExponent, flMantissa, radix, styleFamily, styleTail, upperCase, dataPackages);
+				detail::PrintNormalFloat<Type, 0>(sink, totalDigits, digitsMode, flExponent, flMantissa, fmt, dataPackages);
 		}
 	}
 
@@ -1036,33 +1069,87 @@ namespace str {
 		using NumType = std::remove_cvref_t<decltype(num)>;
 
 		/* check if a hex-float has been requested and ensure the radix is valid */
-		bool hexFloat = (args.radix == str::HexFloat);
-		if (hexFloat)
-			args.radix = 16;
+		detail::FloatFormat fmt{};
+		fmt.hexFloat = (args.radix == str::HexFloat);
+		if (fmt.hexFloat)
+			fmt.radix = 16;
 		else if (args.radix < str::MinRadix || args.radix > str::MaxRadix)
-			args.radix = 10;
+			fmt.radix = 10;
+		else
+			fmt.radix = uint32_t(args.radix);
 
 		/* decode the style requirements */
-		bool addPrefix = (args.numStyle == str::NumStyle::lowerWithPrefix || args.numStyle == str::NumStyle::upperWithPrefix);
-		bool upperCase = (args.numStyle == str::NumStyle::upper || args.numStyle == str::NumStyle::upperWithPrefix);
-		detail::FloatFamily styleFamily = (args.fltStyle == str::FloatStyle::fixedFull || args.fltStyle == str::FloatStyle::fixedShort || args.fltStyle == str::FloatStyle::fixedTrim) ?
-			detail::FloatFamily::fixed : (args.fltStyle == str::FloatStyle::scientificFull || args.fltStyle == str::FloatStyle::scientificShort || args.fltStyle == str::FloatStyle::scientificTrim) ?
-			detail::FloatFamily::scientific : detail::FloatFamily::general;
-		detail::FloatTail styleTail = (args.fltStyle == str::FloatStyle::fixedFull || args.fltStyle == str::FloatStyle::scientificFull || args.fltStyle == str::FloatStyle::generalFull) ?
-			detail::FloatTail::full : (args.fltStyle == str::FloatStyle::fixedTrim || args.fltStyle == str::FloatStyle::scientificTrim || args.fltStyle == str::FloatStyle::generalTrim) ?
-			detail::FloatTail::trim : detail::FloatTail::minimal;
+		fmt.prefix = (args.numStyle == str::NumStyle::lowerWithPrefix || args.numStyle == str::NumStyle::upperWithPrefix);
+		fmt.upperCase = (args.numStyle == str::NumStyle::upper || args.numStyle == str::NumStyle::upperWithPrefix);
+		fmt.significance = args.significance;
+		switch (args.fltStyle) {
+		case str::FloatStyle::fixedFullInt:
+			fmt.scientific = false, fmt.general = false, fmt.fullDigits = true, fmt.tail = detail::FloatTail::integer;
+			break;
+		case str::FloatStyle::fixedFullDot:
+			fmt.scientific = false, fmt.general = false, fmt.fullDigits = true, fmt.tail = detail::FloatTail::dot;
+			break;
+		case str::FloatStyle::fixedFullFrac:
+			fmt.scientific = false, fmt.general = false, fmt.fullDigits = true, fmt.tail = detail::FloatTail::fraction;
+			break;
+		case str::FloatStyle::fixedShortInt:
+			fmt.scientific = false, fmt.general = false, fmt.fullDigits = false, fmt.tail = detail::FloatTail::integer;
+			break;
+		case str::FloatStyle::fixedShortDot:
+			fmt.scientific = false, fmt.general = false, fmt.fullDigits = false, fmt.tail = detail::FloatTail::dot;
+			break;
+		case str::FloatStyle::fixedShortFrac:
+			fmt.scientific = false, fmt.general = false, fmt.fullDigits = false, fmt.tail = detail::FloatTail::fraction;
+			break;
+		case str::FloatStyle::scientificFullInt:
+			fmt.scientific = true, fmt.general = false, fmt.fullDigits = true, fmt.tail = detail::FloatTail::integer;
+			break;
+		case str::FloatStyle::scientificFullDot:
+			fmt.scientific = true, fmt.general = false, fmt.fullDigits = true, fmt.tail = detail::FloatTail::dot;
+			break;
+		case str::FloatStyle::scientificFullFrac:
+			fmt.scientific = true, fmt.general = false, fmt.fullDigits = true, fmt.tail = detail::FloatTail::fraction;
+			break;
+		case str::FloatStyle::scientificShortInt:
+			fmt.scientific = true, fmt.general = false, fmt.fullDigits = false, fmt.tail = detail::FloatTail::integer;
+			break;
+		case str::FloatStyle::scientificShortDot:
+			fmt.scientific = true, fmt.general = false, fmt.fullDigits = false, fmt.tail = detail::FloatTail::dot;
+			break;
+		case str::FloatStyle::scientificShortFrac:
+			fmt.scientific = true, fmt.general = false, fmt.fullDigits = false, fmt.tail = detail::FloatTail::fraction;
+			break;
+		case str::FloatStyle::generalFullInt:
+			fmt.scientific = false, fmt.general = true, fmt.fullDigits = true, fmt.tail = detail::FloatTail::integer;
+			break;
+		case str::FloatStyle::generalFullDot:
+			fmt.scientific = false, fmt.general = true, fmt.fullDigits = true, fmt.tail = detail::FloatTail::dot;
+			break;
+		case str::FloatStyle::generalFullFrac:
+			fmt.scientific = false, fmt.general = true, fmt.fullDigits = true, fmt.tail = detail::FloatTail::fraction;
+			break;
+		case str::FloatStyle::generalShortInt:
+			fmt.scientific = false, fmt.general = true, fmt.fullDigits = false, fmt.tail = detail::FloatTail::integer;
+			break;
+		case str::FloatStyle::generalShortDot:
+			fmt.scientific = false, fmt.general = true, fmt.fullDigits = false, fmt.tail = detail::FloatTail::dot;
+			break;
+		case str::FloatStyle::generalShortFrac:
+			fmt.scientific = false, fmt.general = true, fmt.fullDigits = false, fmt.tail = detail::FloatTail::fraction;
+			break;
+		}
 
 		/* check if a hex-float with general style has been selected, which will be
 		*	defaulted to scientific, and fixed-styles will simply result in radix=16 floats */
-		if (hexFloat) {
-			if (styleFamily == detail::FloatFamily::general)
-				styleFamily = detail::FloatFamily::scientific;
-			else if (styleFamily == detail::FloatFamily::fixed)
-				hexFloat = false;
+		if (fmt.hexFloat) {
+			if (fmt.general)
+				fmt.scientific = true, fmt.general = false;
+			else if (!fmt.scientific)
+				fmt.hexFloat = false;
 		}
 
 		/* print the formatted float */
-		detail::PrintFloat<NumType>(sink, num, uint32_t(args.radix), args.precision, args.significance, styleFamily, styleTail, addPrefix, upperCase, hexFloat);
+		detail::PrintFloat<NumType>(sink, num, args.precision, fmt);
 	}
 
 	/* write the float to an object of the given sink-type using str::FloatTo and return it */

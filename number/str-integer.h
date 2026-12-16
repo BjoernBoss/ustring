@@ -129,8 +129,8 @@ namespace str {
 
 			/* write the digits out */
 			const char32_t* digitSet = (upperCase ? detail::DigitUpper : detail::DigitLower);
-			while (count > 0)
-				str::CodepointTo<str::CodeError::nothing>(sink, digitSet[digits[--count]], 1);
+			for (; count > 0; --count)
+				str::CodepointTo<str::CodeError::nothing>(sink, digitSet[digits[count - 1]], 1);
 		}
 	}
 
