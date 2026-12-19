@@ -74,6 +74,7 @@ namespace str {
 		struct FloatFormat {
 			uint32_t radix = 0;
 			detail::FloatTail tail = detail::FloatTail::fraction;
+			detail::DigitsMode mode = detail::DigitsMode::provided;
 			bool fullDigits = false;
 			bool scientific = false;
 			bool general = false;
@@ -565,6 +566,14 @@ namespace str {
 			return str::ParsedNum{ totalConsumed, str::NumResult::range };
 		}
 
+
+		template <class Type, size_t Units>
+		struct FloatGenBuffer {
+			detail::LargeInt<Units> numerator;
+			detail::LargeInt<Units> denominator;
+			uint8_t digits[detail::PrintFloatDigits<Type>] = { 0 };
+			size_t count = 0;
+		};
 		constexpr void FlushFloatDigits(auto& sink, char32_t digit, intptr_t count, intptr_t& digitsBeforePoint) {
 			/* check if the point will be inserted within this iteration */
 			if (digitsBeforePoint >= 0 && digitsBeforePoint < count) {
@@ -649,266 +658,148 @@ namespace str {
 			detail::PrintInteger<uint32_t>(sink, uint32_t(flExponent), 10, 1, false, fmt.upperCase);
 		}
 		template <class Type, size_t Units>
-		constexpr std::pair<intptr_t, bool> ShortestFloatDigits(detail::LargeInt<Units>& numerator, detail::LargeInt<Units>& denominator, detail::LargeInt<Units>& distance, uint8_t* digits, size_t& produced, intptr_t maxDigits, int32_t rawExponent, uint64_t flMantissa, uint32_t radix) {
-			using Limits = std::numeric_limits<Type>;
-
-			/* check if the mantissa is sub-normal and therefore requires the rounding and limit bounds to be corrected for it */
-			int32_t bitsLost = std::max<int32_t>(0, Limits::min_exponent - Limits::digits - rawExponent);
-			bool inclusive = (((flMantissa >> bitsLost) & 0x01) == 0);
-			if (bitsLost > 0)
-				distance = detail::LargePowTwo<Units>(distance, uint32_t(bitsLost));
-
-			/* check if the value is the lowest value for its exponent, in which case the lower float is only
-			*	half the distance away (ensure the distance measures the smaller scale for the lower bound) */
-			detail::PackType upperScale = 2;
-			if (rawExponent + Limits::digits > Limits::min_exponent && flMantissa == (uint64_t(0x01) << (Limits::digits - 1))) {
-				detail::LargeMulAdd<Units>(numerator, 2, 0);
-				detail::LargeMulAdd<Units>(denominator, 2, 0);
-				upperScale = 1;
-			}
-
-			/* compute the minimum number of relevant digits for which no shorter (unrounded) digit count could exist */
-			intptr_t minDigits = std::max<intptr_t>(1, size_t((Limits::digits - bitsLost - 1) / detail::LogBase2[radix])) - 1;
-
-			/* produce the digits and look for the smallest number of digits, for which the value lies between the centers to the neighboring floats */
-			intptr_t shortest = 0;
-			while (true) {
-				/* skip any initial digits, which dont need to be checked, and setup the dropped set for the untested digits */
-				shortest = std::max<intptr_t>(shortest, std::min<intptr_t>(minDigits, produced));
-				uint32_t unconfirmed = 0, magnitude = 1;
-				for (size_t i = shortest; i < produced; ++i) {
-					unconfirmed = unconfirmed * radix + digits[i];
-					magnitude *= radix;
-				}
-
-				/* iterate over the individual digits, commit them, and check if the necessary precision has been reached */
-				while (magnitude > 1) {
-					if (++shortest >= maxDigits)
-						return { maxDigits, false };
-					magnitude /= radix;
-					unconfirmed %= magnitude;
-
-					/* check if the current candidate falls into the rounding window of its digit and is therefore
-					*	the shortest result: unconfirmed + (numerator / denominator) <= distance / (2 * denominator) */
-					if (detail::LargeScaledCompare<Units>(denominator, 2 * unconfirmed, numerator, 2, distance, 1) < (inclusive ? 1 : 0))
-						return { shortest, false };
-
-					/* check if the next larger value falls into the current rounding window and therefore this is the
-					*	shortest result: magnitude - (unconfirmed + (numerator / denominator)) <= distance / (2 * denominator) */
-					if (detail::LargeScaledCompare<Units>(distance, 1, numerator, upperScale, denominator, upperScale * (magnitude - unconfirmed)) > (inclusive ? -1 : 0))
-						return { shortest, true };
-				}
-
-				/* produce the next digits and scale the distance accordingly and extract all digits into the buffer */
-				detail::LargeMulAdd<Units>(numerator, detail::MagnitudeIn32Bit[radix], 0);
-				detail::PackType intDigits = detail::LargeDiv<Units>(numerator, denominator);
-				detail::LargeMulAdd<Units>(distance, detail::MagnitudeIn32Bit[radix], 0);
-				produced += detail::DigitsIn32Bit[radix];
-				for (uint32_t i = 1; i <= detail::DigitsIn32Bit[radix]; ++i, intDigits /= radix)
-					digits[produced - i] = uint8_t(intDigits % radix);
-			}
-		}
-		template <class Type, size_t Units>
-		constexpr void PrintNormalFloat(auto& sink, intptr_t totalDigits, detail::DigitsMode digitsMode, int32_t rawExponent, uint64_t flMantissa, detail::FloatFormat fmt, uint32_t capacity) {
-			/* compute the exponent, which can be off by one due to it being computed on the largest potential value, based
-			*	on the exponent, but the logarithm might be imprecise (cannot overflow as the value can at most shrink) */
-			int32_t flExponent = int32_t(std::ceil(rawExponent / detail::LogBase2[fmt.radix]));
-
-			/* decrease the exponent already by one, as the upcoming test for the first digits to
-			*	correct the exponent would otherwise have to perform an additional multiplication */
-			--flExponent;
-
-			/* setup the numerator and denominator to be used for the digit generation (one of the exponents will be positive) */
-			detail::LargeInt<Units> numerator = detail::LargeLoad<Units>(digitsMode == detail::DigitsMode::shortest ? 1 : flMantissa, capacity), denominator = detail::LargeLoad<Units>(1, capacity), distance;
-			rawExponent -= std::numeric_limits<Type>::digits;
-			if (rawExponent > 0)
-				numerator = detail::LargePow<Units>(numerator, 2, uint32_t(rawExponent));
-			else if (rawExponent < 0)
-				denominator = detail::LargePow<Units>(denominator, 2, uint32_t(-rawExponent));
-			if (flExponent > 0)
-				denominator = detail::LargePow<Units>(denominator, fmt.radix, uint32_t(flExponent));
-			else if (flExponent < 0)
-				numerator = detail::LargePow<Units>(numerator, fmt.radix, uint32_t(-flExponent));
-
-			/* check if the shortest digits should be used, in which case the numerator only encodes the lowest mantissa
-			*	bit and first needs to be scaled by the actual mantissa (distance used for shortest-digit detection) */
-			if (digitsMode == detail::DigitsMode::shortest) {
-				std::swap(numerator, distance);
-				numerator = detail::LargeMul<Units>(distance, detail::LargeLoad<Units>(flMantissa, capacity));
-			}
-
-			/* digit-state to hold all of the produced digits (already insert the
-			*	intermediate digits, which are produced while correcting the exponent) */
-			uint8_t digits[detail::PrintFloatDigits<Type>] = { 0 };
-			size_t next = 0, digitsEnd = 0;
-			bool roundUp = false;
-
-			/* produce the first digits to check if the exponent needs to be corrected (no need
-			*	for initial multiplication, as the exponent has already been decreased by one) */
-			detail::PackType expPatchTest = detail::LargeDiv<Units>(numerator, denominator);
-			if (expPatchTest != 0) {
-				flExponent += (expPatchTest >= fmt.radix ? 2 : 1);
-
-				/* extract the already produced digits */
-				if (expPatchTest >= fmt.radix)
-					digits[digitsEnd++] = uint8_t(expPatchTest / fmt.radix);
-				digits[digitsEnd++] = uint8_t(expPatchTest % fmt.radix);
-			}
-
-			/* check if the digits are relative to the point, in which case the exponent defines the number
-			*	of significant digits (if the value lies below the significant digits, it will just be null) */
-			bool forceZero = (digitsMode == detail::DigitsMode::afterPoint && (totalDigits += flExponent) < 0);
-			if (forceZero)
-				flExponent -= int32_t(totalDigits);
-
-			/* check whether or not the scientific mode should be used */
-			intptr_t generalMaxFixedExponent = totalDigits + (digitsMode == detail::DigitsMode::shortest ? 0 : 1);
-			if (fmt.general)
-				fmt.scientific = (flExponent >= generalMaxFixedExponent || flExponent <= detail::GeneralMinFixedExponent);
-
-			/* check if the shortest digits should be used, in which case the digits are produced ahead of time and the new final length is evaluated */
-			if (digitsMode == detail::DigitsMode::shortest) {
-				const auto [shortestDigits, round] = detail::ShortestFloatDigits<Type, Units>(numerator, denominator, distance, digits, digitsEnd, totalDigits, rawExponent, flMantissa, fmt.radix);
-				totalDigits = shortestDigits, roundUp = round;
-			}
-
-			/* setup the visual properties of the string formatting from the style */
-			intptr_t digitsBeforePoint = (fmt.scientific ? 1 : std::max<intptr_t>(1, flExponent));
+		constexpr std::pair<int32_t, bool> PrintCountedFloat(auto& sink, detail::FloatGenBuffer<Type, Units>& buffer, size_t totalDigits, int32_t flExponent, detail::FloatFormat fmt) {
 			const char32_t* digitSet = (fmt.upperCase ? detail::DigitUpper : detail::DigitLower);
 
-			/* produce the given number of digits and keep track of trailing lowest/highest digits, in order to remove trailing nulls/handle
-			*	rounding (initialize the state to consider the initial nulls to be added to the output as already encountered) */
-			uint32_t lastDigit = 0, roundingDigit = 0;
-			intptr_t delayed = (fmt.scientific || flExponent > 0 ? 0 : intptr_t(flExponent - 1));
-			if (!forceZero) for (intptr_t i = 0;; ++i) {
-				/* check if the next digits need to be computed and extract the next digit to be used */
-				if (next >= digitsEnd) {
-					/* perform the large multiply-division */
-					detail::LargeMulAdd<Units>(numerator, detail::MagnitudeIn32Bit[fmt.radix], 0);
-					detail::PackType intDigits = detail::LargeDiv<Units>(numerator, denominator);
+			/* check if scientific mode should be used or if any digits remain to be printed and setup the initial delayed zeros and digits before the point */
+			intptr_t generalMaxFixedExponent = totalDigits + 1, delayed = 0;
+			if (fmt.mode == detail::DigitsMode::afterPoint) {
+				delayed = (flExponent > 0 ? 0 : std::max<intptr_t>(flExponent, -intptr_t(totalDigits)) - 1);
 
-					/* check if the remaining digits are null */
-					if (intDigits == 0 && numerator.size == 0 && delayed < 0) {
+				/* check if less than no digits are used, in which case the rounding digit can be forced to a 0 */
+				intptr_t required = intptr_t(totalDigits) + flExponent;
+				if (required < 0)
+					buffer.digits[0] = 0, buffer.count = 1;
+				totalDigits = size_t(std::max<intptr_t>(0, required));
+			}
+			else {
+				if (fmt.general)
+					fmt.scientific = (flExponent >= generalMaxFixedExponent || flExponent <= detail::GeneralMinFixedExponent);
+				delayed = (fmt.scientific || flExponent > 0 ? 0 : intptr_t(flExponent - 1));
+			}
+			intptr_t digitsBeforePoint = (fmt.scientific ? 1 : std::max<intptr_t>(1, flExponent));
+			size_t digitNext = 0;
+
+			/* produce the given number of digits, while deferring tails of all 0 or all highest-digits, in order to apply the rounding on it */
+			uint8_t lastDigit = uint8_t(fmt.radix);
+			for (size_t i = 0;; ++i) {
+				/* check if the next digits need to be computed */
+				if (digitNext >= buffer.count) {
+					digitNext = (buffer.count = detail::DigitsIn32Bit[fmt.radix]);
+
+					/* perform the large multiply-division */
+					detail::LargeMulAdd<Units>(buffer.numerator, detail::MagnitudeIn32Bit[fmt.radix], 0);
+					detail::PackType intDigits = detail::LargeDiv<Units>(buffer.numerator, buffer.denominator);
+
+					/* check if the remaining digits are null, in which case the rounding digit can just be set to zero */
+					if (intDigits == 0 && buffer.numerator.size == 0 && delayed < 0) {
 						delayed -= (totalDigits - i);
-						roundingDigit = 0;
+						buffer.digits[--digitNext] = 0;
 						break;
 					}
 
 					/* extract the digits from the integer */
-					next = (digitsEnd = detail::DigitsIn32Bit[fmt.radix]);
-					while (next > 0) {
-						digits[--next] = uint8_t(intDigits % fmt.radix);
+					while (digitNext > 0) {
+						buffer.digits[--digitNext] = uint8_t(intDigits % fmt.radix);
 						intDigits /= fmt.radix;
 					}
 				}
-				uint32_t digit = digits[next++];
 
 				/* check if this is the last digit in which case it will only be used for rounding */
-				if (i >= totalDigits) {
-					roundingDigit = digit;
+				if (i >= totalDigits)
 					break;
+				uint32_t digit = buffer.digits[digitNext++];
+
+				/* check if the current delay needs to be flushed or can be extended */
+				if (delayed != 0) {
+					uint32_t self = (delayed < 0 ? 0 : fmt.radix - 1);
+					if (digit == self) {
+						delayed += (digit == 0 ? -1 : 1);
+						continue;
+					}
+					if (lastDigit < fmt.radix)
+						detail::FlushFloatDigits(sink, digitSet[lastDigit], 1, digitsBeforePoint);
+					detail::FlushFloatDigits(sink, digitSet[self], detail::NumAbs(delayed) - 1, digitsBeforePoint);
+					delayed = 0, lastDigit = uint8_t(self);
 				}
 
-				/* check if a null-digit has been encountered, in which case all previously delayed digits can be flushed */
-				if (digit == 0) {
-					/* check if a last-digit exists to be flushed and write it out and the chain of max-digits */
-					if (delayed >= 0) {
-						if (i > 0)
-							detail::FlushFloatDigits(sink, digitSet[lastDigit], 1, digitsBeforePoint);
-						detail::FlushFloatDigits(sink, digitSet[fmt.radix - 1], delayed, digitsBeforePoint);
-						delayed = -1;
-					}
-					else
-						--delayed;
+				/* check if a delay needs to be started */
+				if (digit == 0 || digit >= fmt.radix - 1) {
+					delayed = (digit == 0 ? -1 : 1);
+					continue;
 				}
 
-				/* check if a maximum digit has been encountered, in which case a new chain with a cached last-value can be started */
-				else if (digit >= fmt.radix - 1 && (i > 0 || delayed < 0)) {
-					/* check if the last chain was a chain of nulls */
-					if (delayed < 0) {
-						detail::FlushFloatDigits(sink, U'0', -delayed - 1, digitsBeforePoint);
-						lastDigit = 0;
-						delayed = 1;
-					}
-					else
-						++delayed;
-				}
-
-				/* flush the last digits and keep the current digit as last digit */
-				else {
-					if (delayed < 0)
-						detail::FlushFloatDigits(sink, U'0', -delayed, digitsBeforePoint);
-					else {
-						if (i > 0)
-							detail::FlushFloatDigits(sink, digitSet[lastDigit], 1, digitsBeforePoint);
-						detail::FlushFloatDigits(sink, digitSet[fmt.radix - 1], delayed, digitsBeforePoint);
-					}
-					lastDigit = digit;
-					delayed = 0;
-				}
+				/* write the last digit out and cache the current digit as next last-digit */
+				if (lastDigit < fmt.radix)
+					detail::FlushFloatDigits(sink, digitSet[lastDigit], 1, digitsBeforePoint);
+				lastDigit = uint8_t(digit);
 			}
 
-			/* check if the value should be rounded up or down (trivial if last digit is not exactly 0.5,
-			*	otherwise it will be decided based on the last digit being odd/the remainder being null) */
-			bool roundValueUp = false, lastIsOdd = (((delayed == 0 ? lastDigit : (delayed > 0 ? fmt.radix - 1 : 0)) & 0x01) != 0);
-			if (roundUp || 2 * roundingDigit > fmt.radix)
-				roundValueUp = true;
-			else if (2 * roundingDigit == fmt.radix) {
-				/* check if the remainder of the tail is zero */
-				while (next < digitsEnd && digits[next] == 0)
-					++next;
-				bool tailIsZero = (numerator.size == 0 && next == digitsEnd);
+			/* check if its just a chain of highest-digits, in which case the last-digit will be included into the chain and otherwise
+			*	check if its a chain of nulls, in which case the last-digit will not be affected by rounding and can be written out */
+			if (delayed > 0 && lastDigit == fmt.radix)
+				--lastDigit, --delayed;
+			else if (delayed < 0 && lastDigit < fmt.radix)
+				detail::FlushFloatDigits(sink, digitSet[lastDigit], 1, digitsBeforePoint);
 
-				/* check if the value should be rounded (exactly half is rounded to even) */
-				roundValueUp = (!tailIsZero || lastIsOdd);
+			/* check if the last digit should be rounded up or down (simple if the last digit is greater than the half) */
+			bool roundUp = false, lastIsOdd = (((delayed == 0 ? lastDigit : (delayed > 0 ? fmt.radix - 1 : 0)) & 0x01) != 0);
+			uint32_t rounding = buffer.digits[digitNext++];
+			if (2 * rounding > fmt.radix)
+				roundUp = true;
+
+			/* for exactly 0.5 on even radix, check if the tail is non-zero and if the digit should be rounded */
+			else if (2 * rounding == fmt.radix) {
+				while (digitNext < buffer.count && buffer.digits[digitNext] == 0)
+					++digitNext;
+				roundUp = detail::RoundToNearestRoundUp(lastIsOdd, true, (buffer.numerator.size == 0 && digitNext >= buffer.count));
 			}
 
-			/* for and odd radix, half would be an endless chain of middle digits, therefore use the first differing digit to decide the rounding */
-			else if (2 * roundingDigit + 1 == fmt.radix) {
-				while (next < digitsEnd && digits[next] == roundingDigit)
-					++next;
-				if (next < digitsEnd)
-					roundValueUp = (digits[next] > roundingDigit);
-				else {
-					/* compare the remainder of the tail to 0.5 */
-					detail::LargeMulAdd<Units>(numerator, 0x02, 0);
-					bool tailBit = (detail::LargeDiv<Units>(numerator, denominator) != 0);
+			/* for exactly 0.5 on an odd radix, its an unlimited half-chain, in which case the first differing digit decides */
+			else if (2 * rounding + 1 == fmt.radix) {
+				while (digitNext < buffer.count && buffer.digits[digitNext] == rounding)
+					++digitNext;
+				if (digitNext < buffer.count)
+					roundUp = (buffer.digits[digitNext] > rounding);
 
-					/* check if the value should be rounded (exactly half is rounded to even) */
-					roundValueUp = (tailBit && (numerator.size != 0 || lastIsOdd));
+				/* compare the remainder of the tail to 0.5 */
+				else {
+					detail::LargeMulAdd<Units>(buffer.numerator, 0x02, 0);
+					bool tailBit = (detail::LargeDiv<Units>(buffer.numerator, buffer.denominator) != 0);
+					roundUp = detail::RoundToNearestRoundUp(lastIsOdd, tailBit, (buffer.numerator.size == 0));
 				}
 			}
 
 			/* add the delayed non-zero digits and apply the rounding */
 			if (delayed >= 0) {
-				if (roundValueUp) {
+				if (roundUp) {
 					/* check for the edge-case of all digits being the highest-digit, in which case the rounding will be carried
 					*	out of the digits (can only occur for fixed-style floats with at least one digit on the integer side) */
 					if (lastDigit == fmt.radix - 1) {
 						++flExponent;
 						lastDigit = 0;
 
-						/* check if the rounding moved the exponent across a boundary of the general style, in which
-						*	case the style is changed (no digits have been written out yet, as all are delayed) */
+						/* check if the rounding moved the exponent across a boundary of the general style, in which case the style is changed (no digits
+						*	have been written out yet, as all are delayed; for the shortest digits, only the single new digit remains as significant digit) */
 						if (fmt.general && fmt.scientific != (flExponent >= generalMaxFixedExponent || flExponent <= detail::GeneralMinFixedExponent)) {
 							fmt.scientific = !fmt.scientific;
 							digitsBeforePoint = 1;
 							if (!fmt.scientific)
-								detail::FlushFloatDigits(sink, U'0', 1 - flExponent, digitsBeforePoint);
+								detail::FlushFloatDigits(sink, digitSet[0], 1 - flExponent, digitsBeforePoint);
 						}
+
+						/* check if this is the fixed style, in which case another digit is added before the
+						*	point, and the potential count of digits after the point needs to be updated as well */
 						else if (!fmt.scientific) {
 							++digitsBeforePoint;
-
-							/* check if the digits are relative to the point, in which
-							*	case the new digit does not replace one of the digits */
-							if (digitsMode == detail::DigitsMode::afterPoint)
+							if (fmt.mode == detail::DigitsMode::afterPoint)
 								++delayed;
 						}
 					}
 
 					/* check for the edge-case of the rounding being carried into the leading nulls, in which case the
 					*	new digit replaces one of the flipped nulls (unless the digits are relative to the point) */
-					else if (delayed == totalDigits && digitsMode != detail::DigitsMode::afterPoint)
+					else if (delayed == intptr_t(totalDigits) && fmt.mode != detail::DigitsMode::afterPoint)
 						--delayed;
 
 					/* write the last value out (increased by one) and update the delayed-count as it now contains all flipped nulls */
@@ -922,10 +813,11 @@ namespace str {
 					detail::FlushFloatDigits(sink, digitSet[fmt.radix - 1], delayed, digitsBeforePoint);
 				}
 			}
-			else if (roundValueUp) {
-				/* the last value was part of a chain of nulls, in which case the last digit is only be affected by the rounding */
-				detail::FlushFloatDigits(sink, U'0', -delayed - 1, digitsBeforePoint);
-				detail::FlushFloatDigits(sink, U'1', 1, digitsBeforePoint);
+
+			/* the last value was part of a chain of nulls, in which case the last digit is only be affected by the rounding */
+			else if (roundUp) {
+				detail::FlushFloatDigits(sink, digitSet[0], -delayed - 1, digitsBeforePoint);
+				detail::FlushFloatDigits(sink, digitSet[1], 1, digitsBeforePoint);
 				delayed = 0;
 			}
 
@@ -937,21 +829,224 @@ namespace str {
 				nulls = digitsBeforePoint + 1;
 			else if (!fmt.scientific && nulls < digitsBeforePoint)
 				nulls = digitsBeforePoint;
-			detail::FlushFloatDigits(sink, U'0', nulls, digitsBeforePoint);
+			detail::FlushFloatDigits(sink, digitSet[0], nulls, digitsBeforePoint);
 
 			/* check if the point has not been written yet, but is required by the tail */
 			if (fmt.tail == detail::FloatTail::dot && digitsBeforePoint >= 0)
 				str::CodepointTo<str::CodeError::nothing>(sink, U'.', 1);
+			return { flExponent, fmt.scientific };
+		}
+		template <class Type, size_t Units>
+		constexpr std::pair<int32_t, bool> PrintShortestFloat(auto& sink, detail::FloatGenBuffer<Type, Units>& buffer, detail::LargeInt<Units>& distance, size_t maxDigits, int32_t rawExponent, uint64_t flMantissa, int32_t flExponent, detail::FloatFormat fmt) {
+			using Limits = std::numeric_limits<Type>;
+
+			/* check if the mantissa is sub-normal and therefore requires the rounding and limit bounds to be corrected for it */
+			int32_t bitsLost = std::max<int32_t>(0, Limits::min_exponent - Limits::digits - rawExponent);
+			bool inclusive = (((flMantissa >> bitsLost) & 0x01) == 0);
+			if (bitsLost > 0)
+				distance = detail::LargePowTwo<Units>(distance, uint32_t(bitsLost));
+
+			/* check if the value is the lowest value for its exponent, in which case the lower float is only
+			*	half the distance away (ensure the distance measures the smaller scale for the lower bound) */
+			detail::PackType upperScale = 2;
+			if (rawExponent + Limits::digits > Limits::min_exponent && flMantissa == (uint64_t(0x01) << (Limits::digits - 1))) {
+				detail::LargeMulAdd<Units>(buffer.numerator, 2, 0);
+				detail::LargeMulAdd<Units>(buffer.denominator, 2, 0);
+				upperScale = 1;
+			}
+
+			/* compute the minimum number of relevant digits for which no shorter (unrounded) digit count could exist */
+			size_t minDigits = size_t(std::max<intptr_t>(1, intptr_t((Limits::digits - bitsLost - 1) / detail::LogBase2[fmt.radix])) - 1);
+
+			/* produce the digits and look for the smallest number of digits, for which the value lies between the centers to the neighboring floats */
+			size_t produced = 0;
+			bool roundUp = false;
+			while (true) {
+				/* check if more digits need to be produced */
+				if (produced >= buffer.count) {
+					detail::LargeMulAdd<Units>(buffer.numerator, detail::MagnitudeIn32Bit[fmt.radix], 0);
+					detail::PackType intDigits = detail::LargeDiv<Units>(buffer.numerator, buffer.denominator);
+					detail::LargeMulAdd<Units>(distance, detail::MagnitudeIn32Bit[fmt.radix], 0);
+					buffer.count += detail::DigitsIn32Bit[fmt.radix];
+					for (uint32_t i = 1; i <= detail::DigitsIn32Bit[fmt.radix]; ++i, intDigits /= fmt.radix)
+						buffer.digits[buffer.count - i] = uint8_t(intDigits % fmt.radix);
+				}
+
+				/* consume as many digits as can be kept without checking */
+				if (produced < minDigits) {
+					produced = std::min<intptr_t>(minDigits, buffer.count);
+					if (produced >= buffer.count)
+						continue;
+				}
+
+				/* setup the set of unconfirmed digits, which need to be tested */
+				uint32_t unconfirmed = 0, magnitude = 1;
+				for (size_t i = produced; i < buffer.count; ++i) {
+					unconfirmed = unconfirmed * fmt.radix + buffer.digits[i];
+					magnitude *= fmt.radix;
+				}
+
+				/* check which of the produced digits are still required */
+				bool complete = false;
+				while (magnitude > 1) {
+					/* commit the next digit and check if the required number of digits has been produced */
+					magnitude /= fmt.radix;
+					unconfirmed %= magnitude;
+					if ((complete = (++produced >= maxDigits)))
+						break;
+
+					/* check if the current candidate falls into the rounding window of its digit and is therefore
+					*	the shortest result: unconfirmed + (numerator / denominator) <= distance / (2 * denominator) */
+					if ((complete = (detail::LargeScaledCompare<Units>(buffer.denominator, 2 * unconfirmed, buffer.numerator, 2, distance, 1) < (inclusive ? 1 : 0))))
+						break;
+
+					/* check if the next larger value falls into the current rounding window and therefore this is the
+					*	shortest result: magnitude - (unconfirmed + (numerator / denominator)) <= distance / (2 * denominator) */
+					if ((complete = (detail::LargeScaledCompare<Units>(distance, 1, buffer.numerator, upperScale, buffer.denominator, upperScale * (magnitude - unconfirmed)) > (inclusive ? -1 : 0)))) {
+						roundUp = true;
+						break;
+					}
+				}
+
+				/* check if the result is still incomplete and more digits are required */
+				if (!complete)
+					continue;
+
+				/* check if the rounding direction can be decided trivially as the next digit exists and is not 0.5 */
+				if (uint32_t next = (produced < buffer.count ? buffer.digits[produced] : fmt.radix); !roundUp && next < fmt.radix && 2 * next != fmt.radix && 2 * next + 1 != fmt.radix)
+					roundUp = (2 * next > fmt.radix);
+
+				/* compare the entire tail to half of the last digit */
+				else if (!roundUp) {
+					int compared = detail::LargeScaledCompare<Units>(buffer.denominator, 2 * unconfirmed, buffer.numerator, 2, buffer.denominator, magnitude);
+					roundUp = (compared > 0 || (compared == 0 && (buffer.digits[produced - 1] & 0x01) != 0));
+				}
+				break;
+			}
+
+			/* compute the length of the rounded number */
+			size_t rounded = produced;
+			if (roundUp) while (rounded > 0 && buffer.digits[rounded - 1] == fmt.radix - 1)
+				--rounded;
+			else while (rounded > 0 && buffer.digits[rounded - 1] == 0)
+				--rounded;
+
+			/* check if the general style is used, in which case the format depends on the
+			*	number of produced digits (on the state of the rounded final digit buffer) */
+			if (fmt.general) {
+				intptr_t length = std::max<intptr_t>(1, rounded), exponent = intptr_t(flExponent) + (roundUp && rounded == 0 ? 1 : 0);
+
+				/* compute the length of the fixed format (produced digits plus optionally dot and leading 0) and of the scientific notation (with exponent-char and sign) */
+				intptr_t fixed = (exponent >= length ? exponent : (length + 2 - (exponent > 0 ? 1 : exponent)));
+				intptr_t scientific = length + (length > 1 ? 1 : 0) + 4;
+				for (uint32_t exp = uint32_t(detail::NumAbs(exponent - 1)) / (fmt.radix * fmt.radix); exp > 0; exp /= fmt.radix)
+					++scientific;
+
+				/* use the shorter notation but prefer the fixed style, but ignore any additional tail-style formats */
+				fmt.scientific = (scientific < fixed);
+			}
+
+			/* check if the rounding should be applied (scientific notation or fixed fractional component) */
+			if (fmt.scientific || flExponent < intptr_t(produced)) {
+				/* check if a digit needs to be rounded up */
+				if (roundUp) {
+					if (rounded == 0)
+						++flExponent, buffer.digits[rounded++] = 1;
+					else
+						++buffer.digits[rounded - 1];
+				}
+
+				/* compute the new required length and fill the remainder of the required buffer with zeros */
+				produced = std::max<intptr_t>({ 1, intptr_t(rounded), (fmt.scientific ? 0 : flExponent) });
+				while (rounded < produced)
+					buffer.digits[rounded++] = 0;
+			}
+
+			/* write all of the zeros out before the actual digits start */
+			intptr_t digitsBeforePoint = (fmt.scientific ? 1 : std::max<intptr_t>(1, flExponent));
+			const char32_t* digitSet = (fmt.upperCase ? detail::DigitUpper : detail::DigitLower);
+			if (!fmt.scientific && flExponent <= 0)
+				detail::FlushFloatDigits(sink, digitSet[0], 1 - flExponent, digitsBeforePoint);
+
+			/* write out all of the produced digits */
+			for (size_t i = 0; i < produced; ++i)
+				detail::FlushFloatDigits(sink, digitSet[buffer.digits[i]], 1, digitsBeforePoint);
+
+			/* check if more digits are required to fill the integer component of a fixed number */
+			size_t required = ((fmt.scientific || flExponent <= intptr_t(produced)) ? produced : size_t(flExponent));
+			for (size_t next = produced; produced < required; ++next, ++produced) {
+				/* check if more digits need to be produced */
+				if (next >= buffer.count) {
+					detail::LargeMulAdd<Units>(buffer.numerator, detail::MagnitudeIn32Bit[fmt.radix], 0);
+					detail::PackType intDigits = detail::LargeDiv<Units>(buffer.numerator, buffer.denominator);
+					next = 0, buffer.count = detail::DigitsIn32Bit[fmt.radix];
+					for (uint32_t j = 1; j <= detail::DigitsIn32Bit[fmt.radix]; ++j, intDigits /= fmt.radix)
+						buffer.digits[buffer.count - j] = uint8_t(intDigits % fmt.radix);
+				}
+
+				/* write the next digit out */
+				detail::FlushFloatDigits(sink, digitSet[buffer.digits[next]], 1, digitsBeforePoint);
+			}
+
+			/* check if any remaining zeros need to be written out and if a trailing dot needs to be added */
+			if (digitsBeforePoint > 0 || (digitsBeforePoint == 0 && fmt.tail == detail::FloatTail::fraction))
+				detail::FlushFloatDigits(sink, digitSet[0], digitsBeforePoint + (fmt.tail == detail::FloatTail::fraction ? 1 : 0), digitsBeforePoint);
+			if (fmt.tail == detail::FloatTail::dot && digitsBeforePoint >= 0)
+				str::CodepointTo<str::CodeError::nothing>(sink, U'.', 1);
+			return { flExponent, fmt.scientific };
+		}
+		template <class Type, size_t Units>
+		constexpr void PrintNormalFloat(auto& sink, intptr_t totalDigits, int32_t rawExponent, uint64_t flMantissa, detail::FloatFormat fmt, uint32_t capacity) {
+			detail::FloatGenBuffer<Type, Units> buffer;
+
+			/* compute the exponent, which can be off by one due to it being computed on the largest potential value, based on the exponent,
+			*	but the logarithm might be imprecise (cannot overflow as the value can at most shrink) and lower it by one, as the upcoming
+			*	test for the first digits to correct the exponent would otherwise have to perform an additional multiplication */
+			int32_t flExponent = int32_t(std::ceil(rawExponent / detail::LogBase2[fmt.radix])) - 1;
+
+			/* setup the numerator and denominator to be used for the digit generation (one of the exponents will be positive) */
+			buffer.numerator = detail::LargeLoad<Units>(fmt.mode == detail::DigitsMode::shortest ? 1 : flMantissa, capacity), buffer.denominator = detail::LargeLoad<Units>(1, capacity);
+			rawExponent -= std::numeric_limits<Type>::digits;
+			if (rawExponent > 0)
+				buffer.numerator = detail::LargePow<Units>(buffer.numerator, 2, uint32_t(rawExponent));
+			else if (rawExponent < 0)
+				buffer.denominator = detail::LargePow<Units>(buffer.denominator, 2, uint32_t(-rawExponent));
+			if (flExponent > 0)
+				buffer.denominator = detail::LargePow<Units>(buffer.denominator, fmt.radix, uint32_t(flExponent));
+			else if (flExponent < 0)
+				buffer.numerator = detail::LargePow<Units>(buffer.numerator, fmt.radix, uint32_t(-flExponent));
+
+			/* check if the shortest digits should be used, in which case the numerator only encodes the lowest mantissa
+			*	bit and first needs to be scaled by the actual mantissa (distance used for shortest-digit detection) */
+			detail::LargeInt<Units> shortDistance;
+			if (fmt.mode == detail::DigitsMode::shortest) {
+				std::swap(buffer.numerator, shortDistance);
+				buffer.numerator = detail::LargeMul<Units>(shortDistance, detail::LargeLoad<Units>(flMantissa, capacity));
+			}
+
+			/* produce the first digits to check if the exponent needs to be corrected */
+			if (detail::PackType test = detail::LargeDiv<Units>(buffer.numerator, buffer.denominator); test != 0) {
+				flExponent += (test >= fmt.radix ? 2 : 1);
+				if (test >= fmt.radix)
+					buffer.digits[buffer.count++] = uint8_t(test / fmt.radix);
+				buffer.digits[buffer.count++] = uint8_t(test % fmt.radix);
+			}
+
+			/* print the float bodies out and check if an exponent needs to be added */
+			std::pair<int32_t, bool> printExponent{};
+			if (fmt.mode == detail::DigitsMode::shortest)
+				printExponent = detail::PrintShortestFloat<Type, Units>(sink, buffer, shortDistance, totalDigits, rawExponent, flMantissa, flExponent, fmt);
+			else
+				printExponent = detail::PrintCountedFloat<Type, Units>(sink, buffer, totalDigits, flExponent, fmt);
 
 			/* check if the exponent needs to be written out */
-			if (!fmt.scientific)
+			if (!printExponent.second)
 				return;
 			str::CodepointTo<str::CodeError::nothing>(sink, U"eE^^"[(fmt.upperCase ? 0x01 : 0x00) + (fmt.radix > 12 ? 0x02 : 0x00)], 1);
-			str::CodepointTo<str::CodeError::nothing>(sink, --flExponent < 0 ? U'-' : U'+', 1);
-			flExponent = (flExponent < 0 ? -flExponent : flExponent);
+			str::CodepointTo<str::CodeError::nothing>(sink, --printExponent.first < 0 ? U'-' : U'+', 1);
 
 			/* write the exponent to the sink */
-			detail::PrintInteger<uint32_t>(sink, uint32_t(flExponent), fmt.radix, 2, false, fmt.upperCase);
+			detail::PrintInteger<uint32_t>(sink, uint32_t(detail::NumAbs(printExponent.first)), fmt.radix, 2, false, fmt.upperCase);
 		}
 		template <class Type>
 		constexpr void PrintFloat(auto& sink, Type num, size_t precision, detail::FloatFormat fmt) {
@@ -982,8 +1077,8 @@ namespace str {
 			/* check if the shortest digits should be used and compute the largest number of digits, which can be necessary for the value to
 			*	parse back to itself and otherwise limit the precision to allow it to not overflow a signed intptr_t multiplied by at least 4 */
 			intptr_t totalDigits = 0;
-			detail::DigitsMode digitsMode = (precision == str::ShortestPrecision ? detail::DigitsMode::shortest : detail::DigitsMode::provided);
-			if (digitsMode == detail::DigitsMode::shortest) {
+			fmt.mode = (precision == str::ShortestPrecision ? detail::DigitsMode::shortest : detail::DigitsMode::provided);
+			if (fmt.mode == detail::DigitsMode::shortest) {
 				totalDigits = intptr_t(std::ceil(Limits::digits / detail::LogBase2[fmt.radix])) + 1;
 				fmt.fullDigits = false;
 			}
@@ -997,7 +1092,7 @@ namespace str {
 				else if (fmt.scientific)
 					++totalDigits;
 				else
-					digitsMode = detail::DigitsMode::afterPoint;
+					fmt.mode = detail::DigitsMode::afterPoint;
 			}
 
 			/* decompose the float into its exponent and mantissa as a pure integer (the exponent must fit into a 32-bit float, as the
@@ -1008,12 +1103,12 @@ namespace str {
 
 			/* check if the value is null, or lies below the rounding digit of the digits after the point (the estimated
 			*	exponent is never smaller than the actual exponent), and print the null-representation as fast way out */
-			if (flMantissa == 0 || (digitsMode == detail::DigitsMode::afterPoint && totalDigits + intptr_t(std::ceil(flExponent / detail::LogBase2[fmt.radix])) < 0)) {
+			if (flMantissa == 0 || (fmt.mode == detail::DigitsMode::afterPoint && totalDigits + intptr_t(std::ceil(flExponent / detail::LogBase2[fmt.radix])) < 0)) {
 				/* produce the null-string and add the decimal point and chain of remaining nulls (at least one null for the fraction-tail) */
 				str::CodepointTo<str::CodeError::nothing>(sink, U'0', 1);
 				if (!fmt.fullDigits)
 					totalDigits = 0;
-				else if (digitsMode != detail::DigitsMode::afterPoint)
+				else if (fmt.mode != detail::DigitsMode::afterPoint)
 					--totalDigits;
 				if (totalDigits <= 0 && fmt.tail == detail::FloatTail::fraction)
 					totalDigits = 1;
@@ -1048,7 +1143,7 @@ namespace str {
 			/* select the pack resolution necessary (three additional data-packs for scratch-pad, alignment, and guard; depending on digits and
 			*	rounding-digit; imprecision-correction for large exponents; one mantissa-size to receive enough detail for proper rounding decisions) */
 			int expBits = std::bit_width(uint32_t(detail::NumAbs(flExponent))) * 2;
-			intptr_t limitDigits = (digitsMode == detail::DigitsMode::afterPoint ? std::max<intptr_t>(0, totalDigits + intptr_t(std::ceil(flExponent / detail::LogBase2[fmt.radix])) + 1) : totalDigits);
+			intptr_t limitDigits = (fmt.mode == detail::DigitsMode::afterPoint ? std::max<intptr_t>(0, totalDigits + intptr_t(std::ceil(flExponent / detail::LogBase2[fmt.radix])) + 1) : totalDigits);
 			double digitsBits = std::ceil(double(limitDigits + 1) * detail::LogBase2[fmt.radix]);
 			uint32_t dataPackages = uint32_t(std::min<double>(exactUnits, std::ceil((expBits + digitsBits + Limits::digits) / detail::PackBits) + 3));
 
@@ -1056,11 +1151,11 @@ namespace str {
 			*	either the packs fit into the large set, which is less/equal to exact-count, or the packs required are larger
 			*	than the large count, in which case the large count must be less than the exact upper bound) */
 			if (dataPackages <= smallUnits)
-				detail::PrintNormalFloat<Type, smallUnits>(sink, totalDigits, digitsMode, flExponent, flMantissa, fmt, dataPackages);
+				detail::PrintNormalFloat<Type, smallUnits>(sink, totalDigits, flExponent, flMantissa, fmt, dataPackages);
 			else if (dataPackages <= largeUnits)
-				detail::PrintNormalFloat<Type, largeUnits>(sink, totalDigits, digitsMode, flExponent, flMantissa, fmt, dataPackages);
+				detail::PrintNormalFloat<Type, largeUnits>(sink, totalDigits, flExponent, flMantissa, fmt, dataPackages);
 			else if constexpr (largeUnits < exactUnits)
-				detail::PrintNormalFloat<Type, 0>(sink, totalDigits, digitsMode, flExponent, flMantissa, fmt, dataPackages);
+				detail::PrintNormalFloat<Type, 0>(sink, totalDigits, flExponent, flMantissa, fmt, dataPackages);
 		}
 	}
 
