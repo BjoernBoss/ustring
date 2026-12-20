@@ -51,6 +51,9 @@ namespace str {
 	/* use the shortest precision, which selects the smallest number of digits, which still parse back to the identical value */
 	static constexpr size_t ShortestPrecision = std::numeric_limits<size_t>::max();
 
+	/* largest precision allowed for operations (clamped upper limit) */
+	static constexpr size_t MaxPrecision = size_t(std::numeric_limits<intptr_t>::max() / 16);
+
 	/* to be used for number arguments (if significance is set, the precision encodes number of significant digits to produce) */
 	struct ArgsFloat {
 		size_t precision = str::ShortestPrecision;
@@ -110,7 +113,8 @@ namespace str {
 		/* smallest exponent in scientific notation, for which the general style will still use the fixed notation */
 		static constexpr int32_t GeneralMinFixedExponent = -4;
 
-		/* number of data-packages of the initially parsed mantissa, before determining if more is necessary (small; dynamic) */
+		/* number of data-packages of the initially parsed mantissa, before determining if more is necessary
+		*	(small; dynamic; must exceed the extracted mantissa and tail by one data-package) */
 		static constexpr uint32_t ParseFloatSmallUnits = 6;
 
 		/* number of digits buffered while printing floats (largest number of digits necessary for
@@ -120,7 +124,7 @@ namespace str {
 
 		/* number of data-packages of the large integers used to print floats (small; large; dynamic) */
 		static constexpr uint32_t PrintFloatSmallUnits = 10;
-		static constexpr uint32_t PrintFloatLargeUnits = 64;
+		static constexpr uint32_t PrintFloatLargeUnits = 48;
 
 		/* to differentiate nan/inf from normal numbers */
 		static constexpr uint32_t MaxRadixBeforeSpecialChar = std::min<uint32_t>(
@@ -409,8 +413,9 @@ namespace str {
 		}
 		template <class Type, class ChType>
 		constexpr str::ParsedNum ParseFloat(Type& num, const std::basic_string_view<ChType>& view, size_t radix, bool negative, bool hexFloat) {
-			static_assert(detail::CheckFloatRequirements<Type>());
 			using Limits = std::numeric_limits<Type>;
+			static_assert((detail::ParseFloatSmallUnits - 2) * detail::PackBits >= size_t(Limits::digits) + 2 * detail::PackBits, "Mantissa must at least contain one more data-package than the tail");
+			static_assert(detail::CheckFloatRequirements<Type>());
 			size_t totalConsumed = 0;
 			int8_t range = 0;
 
@@ -479,7 +484,8 @@ namespace str {
 					if (parsedMantissa.tailIsNull && getPackageCount(mantissa.size, exponent, radix) <= mantissa.capacity)
 						break;
 
-					/* check if the bits below the rounding-bit are neither all null nor all set, in which case the result is precise enough */
+					/* check if the bits below the rounding-bit are neither all null nor all set, in which case the result
+					*	is precise enough (the error term is far enough down that it cannot affect the rounding result) */
 					constexpr uint32_t tailMask = (std::numeric_limits<uint32_t>::max() >> 1);
 					if (uint32_t rest = (transformed.tail & tailMask); rest != 0 && rest != tailMask)
 						break;
@@ -530,22 +536,30 @@ namespace str {
 					*	the source digits; if all digits match, round towards the lower value as the provided string is then less than the center) */
 					std::basic_string_view<ChType> tail = view.substr(parsedMantissa.unused, parsedMantissa.consumed - parsedMantissa.unused);
 					while (true) {
-						/* find the next immediate digit to use (only focus on digits - i.e. skip potential fractional points) */
-						dec = str::GetAscii<str::CodeError::nothing>(tail);
-						if (dec.cp == str::Invalid)
-							break;
-						tail = tail.substr(dec.consumed);
-						size_t digit = detail::AsciiDigitMap[dec.cp];
-						if (digit >= radix)
-							continue;
+						detail::PackType chunk = 0, scale = 1;
 
-						/* extract the next digit of the remainder (in the top package), invert it to be the digit of the center,
-						*	and check if it diverges from the string, in which case the rounding direction has been identified */
-						detail::LargeMulAdd<0>(remainder.first, detail::PackType(radix), 0);
-						size_t center = radix - 1 - detail::LargePopTop<0>(remainder.first, remainder.second);
-						if (center == digit)
+						/* fill up the chunk with the as many upcoming digits as possible (only focus on digits, skip the fractional point) */
+						do {
+							dec = str::GetAscii<str::CodeError::nothing>(tail);
+							if (dec.cp == str::Invalid)
+								break;
+							tail = tail.substr(dec.consumed);
+							size_t digit = detail::AsciiDigitMap[dec.cp];
+							if (digit >= radix)
+								continue;
+							chunk = chunk * detail::PackType(radix) + detail::PackType(digit);
+							scale = scale * detail::PackType(radix);
+						} while (scale < detail::MagnitudeIn32Bit[radix]);
+						if (scale == 1)
+							break;
+
+						/* extract the next digits of the remainder (in the top package), invert them to be the digits of the center,
+						*	and check if they diverge from the string, in which case the rounding direction has been identified */
+						detail::LargeMulAdd<0>(remainder.first, scale, 0);
+						detail::PackType center = scale - 1 - detail::LargePopTop<0>(remainder.first, remainder.second);
+						if (chunk == center)
 							continue;
-						if (digit > center)
+						if (chunk > center)
 							transformed = upper;
 						break;
 					}
@@ -1050,8 +1064,9 @@ namespace str {
 		}
 		template <class Type>
 		constexpr void PrintFloat(auto& sink, Type num, size_t precision, detail::FloatFormat fmt) {
-			static_assert(detail::CheckFloatRequirements<Type>());
 			using Limits = std::numeric_limits<Type>;
+			static_assert(detail::PrintFloatDigits<Type> >= size_t(Limits::digits) + detail::DigitsIn32Bit[str::MinRadix], "Digit-buffer must at least hold the digits of any radix plus one pack of produced digits");
+			static_assert(detail::CheckFloatRequirements<Type>());
 
 			/* check if the value is negative and extract the sign */
 			if (std::signbit(num)) {
@@ -1074,8 +1089,8 @@ namespace str {
 				return;
 			}
 
-			/* check if the shortest digits should be used and compute the largest number of digits, which can be necessary for the value to
-			*	parse back to itself and otherwise limit the precision to allow it to not overflow a signed intptr_t multiplied by at least 4 */
+			/* check if the shortest digits should be used and compute the largest number of digits, which can be necessary
+			*	for the value to parse back to itself (+1 for rounding and imprecisions) and otherwise limit the precision */
 			intptr_t totalDigits = 0;
 			fmt.mode = (precision == str::ShortestPrecision ? detail::DigitsMode::shortest : detail::DigitsMode::provided);
 			if (fmt.mode == detail::DigitsMode::shortest) {
@@ -1083,7 +1098,8 @@ namespace str {
 				fmt.fullDigits = false;
 			}
 			else {
-				totalDigits = intptr_t(std::min<size_t>(precision, (std::numeric_limits<intptr_t>::max() / 16) + 1));
+				/* clamp the precision to ensure that calculations cannot result in overflows of intptr_t's */
+				totalDigits = intptr_t(std::min<size_t>(precision, str::MaxPrecision));
 
 				/* convert the precision to the number of significant digits (general: already significant digits, but at least one; scientific: one
 				*	digit before the point; fixed: depends on the exponent, and will therefore be resolved once the exponent has been computed) */
@@ -1135,21 +1151,44 @@ namespace str {
 			}
 
 			/* compute the number of data-packages, which allow an exact conversion of any value of the given type and any radix (numerator and denominator
-			*	are at most the mantissa scaled by the largest power of the type; three more data-packs for division digits, scratch-pad and alignment)*/
-			constexpr uint32_t exactUnits = (uint32_t(std::max<int32_t>(Limits::max_exponent, 2 * Limits::digits - Limits::min_exponent)) + detail::PackBits - 1) / detail::PackBits + 3;
+			*	are at most the mantissa scaled by the largest power of the type; three padding units for division digits, scratch-pad and alignment) */
+			constexpr uint32_t paddingUnits = 3;
+			constexpr uint32_t exactUnits = (uint32_t(std::max<int32_t>(Limits::max_exponent, 2 * Limits::digits - Limits::min_exponent)) + detail::PackBits - 1) / detail::PackBits + paddingUnits;
 			constexpr uint32_t largeUnits = std::min<uint32_t>(exactUnits, detail::PrintFloatLargeUnits);
 			constexpr uint32_t smallUnits = std::min<uint32_t>(exactUnits, detail::PrintFloatSmallUnits);
 
-			/* select the pack resolution necessary (three additional data-packs for scratch-pad, alignment, and guard; depending on digits and
-			*	rounding-digit; imprecision-correction for large exponents; one mantissa-size to receive enough detail for proper rounding decisions) */
-			int expBits = std::bit_width(uint32_t(detail::NumAbs(flExponent))) * 2;
-			intptr_t limitDigits = (fmt.mode == detail::DigitsMode::afterPoint ? std::max<intptr_t>(0, totalDigits + intptr_t(std::ceil(flExponent / detail::LogBase2[fmt.radix])) + 1) : totalDigits);
-			double digitsBits = std::ceil(double(limitDigits + 1) * detail::LogBase2[fmt.radix]);
-			uint32_t dataPackages = uint32_t(std::min<double>(exactUnits, std::ceil((expBits + digitsBits + Limits::digits) / detail::PackBits) + 3));
+			/* compute the required number mantissa bits for the result */
+			double bitsRequired = double(totalDigits) * detail::LogBase2[fmt.radix];
 
-			/* select the smallest large-integer, which is able to hold the given data packages (will always select one, as
-			*	either the packs fit into the large set, which is less/equal to exact-count, or the packs required are larger
-			*	than the large count, in which case the large count must be less than the exact upper bound) */
+			/* check if the after-point mode is requested, in which case all digits of the integer component are required as well */
+			if (fmt.mode == detail::DigitsMode::afterPoint)
+				bitsRequired = std::max<double>(0, bitsRequired + double(flExponent));
+
+			/* check if the shortest digits might be written in fixed notation, in which case the entire integer component might be produced */
+			else if (fmt.mode == detail::DigitsMode::shortest && !fmt.scientific) {
+				intptr_t beforePoint = intptr_t(std::ceil(flExponent / detail::LogBase2[fmt.radix]));
+
+				/* compute the estimated scientific length of the string, as the fixed notation will only be picked if
+				*	its not longer than scientific, which is at most all digits, the point, and the printed exponent) */
+				if (fmt.general && beforePoint > totalDigits) {
+					intptr_t scientific = totalDigits + 5;
+					for (uint32_t rest = uint32_t(beforePoint) / (fmt.radix * fmt.radix); rest > 0; rest /= fmt.radix)
+						++scientific;
+					beforePoint = std::min<intptr_t>(beforePoint, scientific);
+				}
+				bitsRequired = std::max<double>(bitsRequired, double(beforePoint) * detail::LogBase2[fmt.radix]);
+			}
+
+			/* add an exponent correction (due to calculation errors) and one mantissa-size (for mantissas
+			*	close to rounding decisions), and clamp the bits to the practical full size of the source value */
+			bitsRequired += double(std::bit_width(uint32_t(detail::NumAbs(flExponent)))) * 2 + Limits::digits;
+			bitsRequired = std::min<double>(bitsRequired, double(detail::NumAbs(flExponent)) + Limits::digits);
+
+			/* compute the actual required number of data-packs and clamp it to the upper limit for holding the entire calculation precisely */
+			uint32_t dataPackages = uint32_t(std::min<double>(exactUnits, std::ceil(bitsRequired / detail::PackBits) + paddingUnits));
+
+			/* select the smallest large-integer, which is able to hold the given data packages (will always select one, as either the packs fit into the large set, which is
+			*	less/equal to exact-count, or the packs required are larger than the large count, in which case the large count must be less than the exact upper bound) */
 			if (dataPackages <= smallUnits)
 				detail::PrintNormalFloat<Type, smallUnits>(sink, totalDigits, flExponent, flMantissa, fmt, dataPackages);
 			else if (dataPackages <= largeUnits)

@@ -488,7 +488,7 @@ namespace str {
 			bool upperCase = false;
 			bool found = false;
 		};
-		inline constexpr detail::NumRadix ParseNumRadix(std::u32string_view fmt, bool allowHexFloat, bool allowSigned, bool allowUnsigned) {
+		inline constexpr detail::NumRadix ParseNumRadix(std::u32string_view fmt, bool allowSigned, bool allowUnsigned) {
 			if (fmt.empty())
 				return detail::NumRadix();
 			detail::NumRadix out;
@@ -521,10 +521,6 @@ namespace str {
 			else if (allowUnsigned && (fmt[0] == U'u' || fmt[0] == U'U')) {
 				out.upperCase = (fmt[0] == U'U');
 				out.radix = 10;
-			}
-			else if (allowHexFloat && (fmt[0] == U'a' || fmt[0] == U'A')) {
-				out.upperCase = (fmt[0] == U'A');
-				out.radix = str::HexFloat;
 			}
 			else
 				return detail::NumRadix();
@@ -622,11 +618,14 @@ namespace str {
 			return true;
 		}
 
+		/* precision to be used, if a float-style is given without precision */
+		static constexpr size_t FltStylePrecision = 6;
+
 		struct FltFormat {
 			size_t consumed = 0;
 			fmt::Padding padding;
 			size_t radix = 10;
-			size_t precision = 0;
+			size_t precision = str::ShortestPrecision;
 			char32_t signChar = U'-';
 			str::FloatStyle style = str::FloatStyle::general;
 			bool prefix = false;
@@ -649,16 +648,18 @@ namespace str {
 			/* parse the minimum padding state */
 			flt.consumed += fmt::ParsePaddingMinimum(fmt.substr(flt.consumed), flt.padding);
 
-			/* parse the precision between the minimum and maximum */
+			/* parse the precision between the minimum and maximum (shortest precision, if no precision is given) */
 			auto [precision, _consumed1] = fmt::ParseIndicatedNumber(fmt.substr(flt.consumed), U'.', 0);
+			bool hasPrecision = (_consumed1 > 0);
 			flt.consumed += _consumed1;
-			flt.precision = precision;
+			if (hasPrecision)
+				flt.precision = std::min<size_t>(precision, str::MaxPrecision);
 
 			/* parse the maximum padding state */
 			flt.consumed += fmt::ParsePaddingMaximum(fmt.substr(flt.consumed), flt.padding);
 
 			/* parse the num-radix */
-			auto [radix, upperCase, _radixFound] = detail::ParseNumRadix(fmt.substr(flt.consumed), true, false, false);
+			auto [radix, upperCase, _radixFound] = detail::ParseNumRadix(fmt.substr(flt.consumed), false, false);
 			if (_radixFound)
 				++flt.consumed;
 			flt.radix = radix;
@@ -668,19 +669,26 @@ namespace str {
 			if (flt.consumed >= fmt.size())
 				return flt;
 
-			/* match the separate types */
-			if (fmt[flt.consumed] == U'f') {
-				flt.style = str::FloatStyle::fixed;
-				++flt.consumed;
-			}
-			else if (fmt[flt.consumed] == U'g') {
-				flt.style = str::FloatStyle::general;
-				++flt.consumed;
-			}
-			else if (fmt[flt.consumed] == U'e') {
+			/* match the separate types (hex-floats are a combination of radix, precision, and style) */
+			if (!_radixFound && (fmt[flt.consumed] == U'a' || fmt[flt.consumed] == U'A')) {
+				flt.radix = str::HexFloat;
+				flt.upperCase = (fmt[flt.consumed] == U'A');
 				flt.style = str::FloatStyle::scientific;
-				++flt.consumed;
+				hasPrecision = true;
 			}
+			else if (fmt[flt.consumed] == U'f')
+				flt.style = str::FloatStyle::fixed;
+			else if (fmt[flt.consumed] == U'g')
+				flt.style = str::FloatStyle::general;
+			else if (fmt[flt.consumed] == U'e')
+				flt.style = str::FloatStyle::scientific;
+			else
+				return flt;
+			++flt.consumed;
+
+			/* an explicit style without precision uses the default precision */
+			if (!hasPrecision)
+				flt.precision = detail::FltStylePrecision;
 			return flt;
 		}
 
@@ -691,8 +699,8 @@ namespace str {
 			/* write the prefix to be used to the buffer (value is expected to already be positive) */
 			detail::NumPreambleInto(buffer, negative, fmt.signChar, fmt.radix, fmt.upperCase, fmt.prefix);
 
-			/* check if the number can just be written out */
-			if (!fmt.nullPadding) {
+			/* check if the number can just be written out (no padding for non-finite values) */
+			if (!fmt.nullPadding || !std::isfinite(val)) {
 				str::FloatTo(buffer, val, floatArgs);
 				return buffer;
 			}
@@ -810,7 +818,7 @@ namespace str {
 			consumed += fmt::ParsePaddingMaximum(fmt.substr(consumed), padding);
 
 			/* parse the num-radix */
-			auto [radix, upperCase, _radixFound] = detail::ParseNumRadix(fmt.substr(consumed), false, std::is_signed_v<Type>, !std::is_signed_v<Type>);
+			auto [radix, upperCase, _radixFound] = detail::ParseNumRadix(fmt.substr(consumed), std::is_signed_v<Type>, !std::is_signed_v<Type>);
 			if (_radixFound)
 				++consumed;
 
@@ -861,12 +869,14 @@ namespace str {
 	*		[#]: add prefix
 	*		[0]: Optional (if no alignment specified, to indicate null-padding)
 	*	=> inbetween minimum-digits and maximum-digits:
-	*		[.d+]: precision (default: 0)
-	*	[bBqQoOdDxXaA]: radix and casing (aA: hex-float)
-	*	[egf]: style
+	*		[.d+]: precision (default: shortest digits, which parse back to the value; 6 if the style e/g/f
+	*				is given; digits after the point for e/f/a, and significant digits otherwise)
+	*	[bBqQoOdDxX]: radix and casing
+	*	[egfaA]: style (default: FloatStyle::general)
 	*		=> e: FloatStyle::scientific
 	*		=> g: FloatStyle::general
-	*		=> f: FloatStyle::fixed */
+	*		=> f: FloatStyle::fixed
+	*		=> aA: hex-float and casing (cannot be combined with a radix) */
 	template <str::IsFloat Type> struct Formatter<Type> {
 		bool operator()(str::IsSink auto& sink, Type val, std::u32string_view fmt) const {
 			/* parse the float formatting */
