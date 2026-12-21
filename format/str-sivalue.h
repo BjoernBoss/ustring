@@ -68,7 +68,7 @@ namespace str {
 			0x1p+10, 0x1p+20, 0x1p+30, 0x1p+40, 0x1p+50, 0x1p+60, 0x1p+70, 0x1p+80, 0x1p+90, 0x1p+100, 0x1p-20
 		};
 
-		static_assert(std::size(detail::SiPrefixCharDetectU) == detail::SiNumDetect + 1 , "Uppercase detection string must match the scales");
+		static_assert(std::size(detail::SiPrefixCharDetectU) == detail::SiNumDetect + 1, "Uppercase detection string must match the scales");
 		static_assert(std::size(detail::SiPrefixCharDetectL) == detail::SiNumDetect + 1, "Lowercase detection string must match the scales");
 		static_assert(std::size(detail::SiScale10) == detail::SiNumDetect, "Scales must match the detection strings");
 		static_assert(std::size(detail::SiScale2) == detail::SiNumDetect, "Scales must match the detection strings");
@@ -120,7 +120,7 @@ namespace str {
 		}
 
 		template <class Type>
-		str::SiScale GetSiScale(const Type& num, bool asciiOnly, bool binarySystem, size_t precision, size_t radix) {
+		str::SiScale GetSiScale(const Type& num, bool asciiOnly, bool binarySystem, size_t precision, size_t radix, str::FloatStyle style) {
 			/* check if the value is invalid */
 			if constexpr (str::IsFloat<Type>) {
 				if (!std::isfinite(num))
@@ -176,12 +176,13 @@ namespace str {
 		}
 	}
 
-	/* to be used for si-value arguments (scaled to the precision, if given) */
+	/* to be used for si-value arguments (scaled to the precision, if given; precision and style forwarded to floats) */
 	struct ArgsSiMake {
 		bool asciiOnly = false;
 		bool binarySystem = false;
-		size_t precision = 0;
+		size_t precision = str::ShortestPrecision;
 		size_t radix = 10;
+		str::FloatStyle fltStyle = str::FloatStyle::general;
 	};
 	struct ArgsSiParse {
 		size_t radix = 10;
@@ -189,7 +190,7 @@ namespace str {
 		str::SiScaleMode scale = str::SiScaleMode::decimal;
 	};
 	struct ArgsSiValue {
-		size_t precision = 0;
+		size_t precision = str::ShortestPrecision;
 		size_t radix = 10;
 		str::FloatStyle fltStyle = str::FloatStyle::general;
 		str::NumStyle numStyle = str::NumStyle::lower;
@@ -202,7 +203,7 @@ namespace str {
 	*	instead of U+00b5; if binary-system, use [2^10, 2^20, ...], otherwise use normal scale [10^3, 10^6, ...]) */
 	constexpr str::SiScale SiMakeScale(const str::IsNumber auto& num, str::ArgsSiMake args = {}) {
 		using NumType = std::remove_cvref_t<decltype(num)>;
-		return detail::GetSiScale<NumType>(num, args.asciiOnly, args.binarySystem, args.precision, args.radix);
+		return detail::GetSiScale<NumType>(num, args.asciiOnly, args.binarySystem, args.precision, args.radix, args.fltStyle);
 	}
 
 	/* parse the next number as a float and respect and apply the corresponding si-scale (will be parsed as a
@@ -274,7 +275,7 @@ namespace str {
 
 	/* parse the next number using str::ParseNumTo and respect the corresponding si-scale and return it as one structure */
 	template <str::IsNumber Type>
-	constexpr str::ParsedNumValue<Type> SiParseNum(const str::IsStr auto& source, const str::ArgsSiParse& args = {}) {
+	constexpr str::ParsedNumValue<Type> SiParseNum(const str::IsStr auto& source, const str::ArgsSiParse args = {}) {
 		Type num = 0;
 		auto [consumed, result] = str::SiParseNumTo<Type>(source, num, args);
 		return str::ParsedNumValue<Type>{ num, consumed, result };
@@ -283,7 +284,7 @@ namespace str {
 	/* parse the entire string as number using str::ParseNumTo and respect the corresponding si-scale and return the value,
 	*	if the string was fully consumed and fit into the type, and otherwise return std::nullopt */
 	template <str::IsNumber Type>
-	constexpr std::optional<Type> SiParseNumAll(const str::IsStr auto& source, const str::ArgsSiParse& args = {}) {
+	constexpr std::optional<Type> SiParseNumAll(const str::IsStr auto& source, const str::ArgsSiParse args = {}) {
 		using ChType = str::StringChar<decltype(source)>;
 		std::basic_string_view<ChType> view{ source };
 
@@ -303,7 +304,7 @@ namespace str {
 		using NumType = std::remove_cvref_t<decltype(num)>;
 
 		/* setup the scale to be used */
-		str::SiScale scale = detail::GetSiScale<NumType>(num, args.asciiOnly, args.binarySystem, args.precision, args.radix);
+		str::SiScale scale = detail::GetSiScale<NumType>(num, args.asciiOnly, args.binarySystem, args.precision, args.radix, args.fltStyle);
 
 		/* write the actual value out and append the si-scale */
 		str::FloatTo(sink, static_cast<double>(num) / scale.scale, { .precision = args.precision, .radix = args.radix, .fltStyle = args.fltStyle, .numStyle = args.numStyle });
@@ -312,7 +313,7 @@ namespace str {
 
 	/* write the value to an object of the given sink-type using str::SiValueTo and return it */
 	template <str::IsSink SinkType>
-	constexpr SinkType SiValue(const str::IsNumber auto& num, const str::ArgsSiValue& args = {}) {
+	constexpr SinkType SiValue(const str::IsNumber auto& num, const str::ArgsSiValue args = {}) {
 		SinkType sink{};
 		str::SiValueTo(sink, num, args);
 		return sink;

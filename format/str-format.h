@@ -1172,7 +1172,7 @@ namespace str {
 			};
 
 			/* compute the actual value to be formatted */
-			str::SiScale scale = str::SiMakeScale(val.value, { .asciiOnly = simple, .binarySystem = two, .precision = flt.precision, .radix = flt.radix });
+			str::SiScale scale = str::SiMakeScale(val.value, { .asciiOnly = simple, .binarySystem = two, .precision = flt.precision, .radix = flt.radix, .fltStyle = flt.style });
 			double number = static_cast<double>(val.value) / scale.scale;
 
 			/* split the value into its sign and absolute value (use the

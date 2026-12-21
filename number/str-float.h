@@ -13,6 +13,9 @@
 *	 - decoding using str::GetAscii<str::CodeError::nothing>, any invalid decodings will simply abort the parsing up to that point
 *	 - encoding using str::CodepointTo<str::CodeError::nothing>/str::FastcodeAllTo<str::CodeError::nothing>
 *		(character set is so small and essential that every codepage should support it)
+*
+*	Float formatting allows for safe round-trips:
+*		str::ParseNum(str::Float(x)) will always be x (for given precision)
 */
 namespace str {
 	/*
@@ -1288,7 +1291,7 @@ namespace str {
 
 	/* write the float to an object of the given sink-type using str::FloatTo and return it */
 	template <str::IsSink SinkType>
-	constexpr SinkType Float(const str::IsFloat auto& num, const str::ArgsFloat& args = {}) {
+	constexpr SinkType Float(const str::IsFloat auto& num, const str::ArgsFloat args = {}) {
 		SinkType sink{};
 		str::FloatTo(sink, num, args);
 		return sink;

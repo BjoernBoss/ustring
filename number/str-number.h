@@ -175,7 +175,7 @@ namespace str {
 
 	/* parse the next integer/float using str::ParseNumTo and return it as one structure */
 	template <str::IsNumber Type>
-	constexpr str::ParsedNumValue<Type> ParseNum(const str::IsStr auto& source, const str::ArgsParse& args = {}) {
+	constexpr str::ParsedNumValue<Type> ParseNum(const str::IsStr auto& source, const str::ArgsParse args = {}) {
 		Type num = 0;
 		auto [consumed, result] = str::ParseNumTo<Type>(source, num, args);
 		return str::ParsedNumValue<Type>{ num, consumed, result };
@@ -184,7 +184,7 @@ namespace str {
 	/* parse the entire string as integer/float using str::ParseNumTo and return the value, if the
 	*	string was fully consumed and fit into the type, and otherwise return std::nullopt */
 	template <str::IsNumber Type>
-	constexpr std::optional<Type> ParseNumAll(const str::IsStr auto& source, const str::ArgsParse& args = {}) {
+	constexpr std::optional<Type> ParseNumAll(const str::IsStr auto& source, const str::ArgsParse args = {}) {
 		using ChType = str::StringChar<decltype(source)>;
 		std::basic_string_view<ChType> view{ source };
 

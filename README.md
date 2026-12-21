@@ -110,7 +110,7 @@ float f = str::ParseNum<float>(u8"-1523.23e+5").value;
 ```
 
 ### [str::Format, str::Build](format/str-format.h), [str::Fmt, str::Print](ustring.h)
-For interacting with formatting, `str::Format` and `str::Build` exist, where `str::Build` is effectively defined as a format using the format-string `"{}{}{}..."`. Otherwise the default formatting rules mostly apply. Comments per type exist. Examples of using these:
+For interacting with formatting, `str::Format` and `str::Build` exist, where `str::Build` is effectively defined as a format using the format-string `"{}{}{}..."`. Otherwise the default formatting rules mostly apply. Comments per type exist. Numbers are formatted after common style conventions. Examples of using these:
 
 ```C++
 std::u16string s = str::Format<std::u16string>(u8"Test: {:.^#10x}\n", 65536);
@@ -120,10 +120,14 @@ std::wstring t = str::Build<std::wstring>(1, true, "abc", u8'-', U"def");
 std::string u = str::Format<std::string>(U"abc: {:#0{}{3}}\n", 512, 20, "unused", 'x');
 ```
 
-For convenience, `str::Fmt`, `str::FmtLn`, `str::Print`, `str::PrintLn` exist to either format or build directly out to `std::cout`, or `std::wcout`, when using `str::FmtW`, ... To print ranges defined by iterators or `begin()` and `end()`, the `str::Range` helper can be used. To repeat a formatted value, `str::Repeat` can be used. Another addition is `str::Si` to format numerical values using si unit scaling, such as `k` for kilo, `M` for Mega and so on. Further, `str::As` exists, to allow a format to be specified and bound to an argument. This allows `str::Build` to be used, while simultaneously formatting a parameter:
+For convenience, `str::Fmt`, `str::FmtLn`, `str::Print`, `str::PrintLn` exist to either format or build directly out to `std::cout`, or `std::wcout`, when using `str::FmtW`, ... To print ranges defined by iterators or `begin()` and `end()`, the `str::Range` helper can be used. To repeat a formatted value, `str::Repeat` can be used. Another addition is `str::Si` to format numerical values using si-prefix scaling, such as `k` for kilo, `M` for Mega and so on. Pointers of any type, which are not explicitly implemented, such as string pointers, are formatted as their address. Further, `str::As` exists, to allow a format to be specified and bound to an argument. This allows `str::Build` to be used, while simultaneously formatting a parameter:
 
 ```C++
 std::u16string s = str::Build<std::u16string>(1, true, str::As{ "#010x", 50 }, u8"Def");
+
+/* will produce: '1.5kB' and '1.46 KiB' */
+std::string t = str::Build<std::string>(str::Si{ 1500 }, "B");
+std::string u = str::Format<std::string>("{:.3_s2}B", str::Si{ 1500 });
 ```
 
 ### [str::ToWire, str::FromWire](format/str-wire.h)

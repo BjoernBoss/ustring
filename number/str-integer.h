@@ -148,7 +148,7 @@ namespace str {
 
 	/* write the integer to an object of the given sink-type using str::IntTo and return it */
 	template <str::IsSink SinkType>
-	constexpr SinkType Int(const str::IsInteger auto& num, const str::ArgsInt& args = {}) {
+	constexpr SinkType Int(const str::IsInteger auto& num, const str::ArgsInt args = {}) {
 		SinkType sink{};
 		str::IntTo(sink, num, args);
 		return sink;
