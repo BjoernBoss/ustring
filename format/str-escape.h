@@ -174,7 +174,7 @@ namespace str {
 		}
 
 		template <str::CodeError Error>
-		constexpr inline void EscapeTo(auto& sink, char32_t cp, bool compact, size_t count) {
+		inline constexpr void EscapeTo(auto& sink, char32_t cp, bool compact, size_t count) {
 			const char32_t* escaped = nullptr;
 
 			/* check if the codepoint is invalid, and apply the corresponding error handling */

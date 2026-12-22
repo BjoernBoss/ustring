@@ -632,7 +632,7 @@ namespace str {
 			bool nullPadding = false;
 			bool upperCase = false;
 		};
-		constexpr detail::FltFormat ParseFltFormatting(std::u32string_view fmt) {
+		constexpr detail::FltFormat ParseFltFormatting(std::u32string_view fmt, bool radixAndStyle) {
 			detail::FltFormat flt;
 
 			/* parse the initial padding alignment */
@@ -659,32 +659,34 @@ namespace str {
 			flt.consumed += fmt::ParsePaddingMaximum(fmt.substr(flt.consumed), flt.padding);
 
 			/* parse the num-radix */
-			auto [radix, upperCase, _radixFound] = detail::ParseNumRadix(fmt.substr(flt.consumed), false, false);
-			if (_radixFound)
+			if (radixAndStyle) {
+				auto [radix, upperCase, _radixFound] = detail::ParseNumRadix(fmt.substr(flt.consumed), false, false);
+				if (_radixFound)
+					++flt.consumed;
+				flt.radix = radix;
+				flt.upperCase = upperCase;
+
+				/* parse the float-style */
+				if (flt.consumed >= fmt.size())
+					return flt;
+
+				/* match the separate types (hex-floats are a combination of radix, precision, and style) */
+				if (!_radixFound && (fmt[flt.consumed] == U'a' || fmt[flt.consumed] == U'A')) {
+					flt.radix = str::HexFloat;
+					flt.upperCase = (fmt[flt.consumed] == U'A');
+					flt.style = str::FloatStyle::scientific;
+					hasPrecision = true;
+				}
+				else if (fmt[flt.consumed] == U'f')
+					flt.style = str::FloatStyle::fixed;
+				else if (fmt[flt.consumed] == U'g')
+					flt.style = str::FloatStyle::general;
+				else if (fmt[flt.consumed] == U'e')
+					flt.style = str::FloatStyle::scientific;
+				else
+					return flt;
 				++flt.consumed;
-			flt.radix = radix;
-			flt.upperCase = upperCase;
-
-			/* parse the float-style */
-			if (flt.consumed >= fmt.size())
-				return flt;
-
-			/* match the separate types (hex-floats are a combination of radix, precision, and style) */
-			if (!_radixFound && (fmt[flt.consumed] == U'a' || fmt[flt.consumed] == U'A')) {
-				flt.radix = str::HexFloat;
-				flt.upperCase = (fmt[flt.consumed] == U'A');
-				flt.style = str::FloatStyle::scientific;
-				hasPrecision = true;
 			}
-			else if (fmt[flt.consumed] == U'f')
-				flt.style = str::FloatStyle::fixed;
-			else if (fmt[flt.consumed] == U'g')
-				flt.style = str::FloatStyle::general;
-			else if (fmt[flt.consumed] == U'e')
-				flt.style = str::FloatStyle::scientific;
-			else
-				return flt;
-			++flt.consumed;
 
 			/* an explicit style without precision uses the default precision */
 			if (!hasPrecision)
@@ -880,7 +882,7 @@ namespace str {
 	template <str::IsFloat Type> struct Formatter<Type> {
 		bool operator()(str::IsSink auto& sink, Type val, std::u32string_view fmt) const {
 			/* parse the float formatting */
-			detail::FltFormat flt = detail::ParseFltFormatting(fmt);
+			detail::FltFormat flt = detail::ParseFltFormatting(fmt, true);
 
 			/* check if the entire format has been consumed */
 			if (flt.consumed < fmt.size())
@@ -1130,7 +1132,7 @@ namespace str {
 		}
 	};
 
-	/*	Float formatting
+	/*	Float formatting (without radix and float style)
 	*	[_]: use space between value and si-prefix
 	*	[s]: use simple si-prefixes (i.e. ascii-only)
 	*	[2]: use binary-system instead of normal decimal-system for the si-prefix
@@ -1138,7 +1140,7 @@ namespace str {
 	template <class NumType> struct Formatter<str::Si<NumType>> {
 		constexpr bool operator()(str::IsSink auto& sink, const str::Si<NumType>& val, std::u32string_view fmt) const {
 			/* parse the float formatting */
-			detail::FltFormat flt = detail::ParseFltFormatting(fmt);
+			detail::FltFormat flt = detail::ParseFltFormatting(fmt, false);
 			fmt = fmt.substr(flt.consumed);
 
 			/* check if a space should be inserted */
@@ -1164,16 +1166,19 @@ namespace str {
 			/* check if the entire format has been consumed */
 			if (!fmt.empty())
 				return false;
+			size_t precision = std::clamp<size_t>(flt.precision, str::SiMinPrecision, str::SiMaxPrecision);
 			str::ArgsFloat floatArgs = {
-				.precision = flt.precision,
+				.precision = precision,
 				.radix = flt.radix,
-				.fltStyle = flt.style,
+				.fltStyle = str::FloatStyle::fixedShortInt,
 				.numStyle = (flt.upperCase ? str::NumStyle::upper : str::NumStyle::lower)
 			};
 
-			/* compute the actual value to be formatted */
-			str::SiScale scale = str::SiMakeScale(val.value, { .asciiOnly = simple, .binarySystem = two, .precision = flt.precision, .radix = flt.radix, .fltStyle = flt.style });
+			/* compute the actual value to be formatted and check if the style needs to be updated to the bounds being broken */
+			str::SiScale scale = str::SiMakeScale(val.value, { .precision = precision, .asciiOnly = simple, .binarySystem = two });
 			double number = static_cast<double>(val.value) / scale.scale;
+			if (scale.bounds)
+				floatArgs.fltStyle = str::FloatStyle::scientificShortInt;
 
 			/* split the value into its sign and absolute value (use the
 			*	sign-bit to also detect negative zero and negative nan) */
