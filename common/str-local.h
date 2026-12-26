@@ -30,7 +30,7 @@ namespace str {
 			constexpr LocalQueue(const LocalQueue& o) : pBuffer{ o.pBuffer }, pSize{ o.pSize } {
 				pStart = fGetBase() + o.fGetOffset();
 			}
-			constexpr LocalQueue(LocalQueue&& o) {
+			constexpr LocalQueue(LocalQueue&& o) noexcept {
 				size_t offset = o.fGetOffset();
 				std::swap(pBuffer, o.pBuffer);
 				pSize = std::exchange(o.pSize, 0);
@@ -44,7 +44,7 @@ namespace str {
 				}
 				return *this;
 			}
-			constexpr LocalQueue& operator=(LocalQueue&& o) {
+			constexpr LocalQueue& operator=(LocalQueue&& o) noexcept {
 				if (this != &o) {
 					size_t offset = o.fGetOffset();
 					std::swap(pBuffer, o.pBuffer);

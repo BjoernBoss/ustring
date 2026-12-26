@@ -460,7 +460,7 @@ namespace str {
 			bool prefix = false;
 			bool nullPadding = false;
 		};
-		inline constexpr detail::NumPreamble ParseNumPreamble(std::u32string_view fmt, bool canNullPad) {
+		inline constexpr detail::NumPreamble ParseNumPreamble(std::u32string_view fmt, bool canNullPad, bool canPrefix) {
 			detail::NumPreamble out;
 
 			/* validate the intermediate characters and parse them */
@@ -468,7 +468,7 @@ namespace str {
 				out.signChar = fmt[0];
 				++out.consumed;
 			}
-			if (out.consumed < fmt.size() && fmt[out.consumed] == U'#') {
+			if (canPrefix && out.consumed < fmt.size() && fmt[out.consumed] == U'#') {
 				out.prefix = true;
 				++out.consumed;
 			}
@@ -625,21 +625,21 @@ namespace str {
 			size_t consumed = 0;
 			fmt::Padding padding;
 			size_t radix = 10;
-			size_t precision = str::ShortestPrecision;
+			size_t precision = 0;
 			char32_t signChar = U'-';
-			str::FloatStyle style = str::FloatStyle::general;
 			bool prefix = false;
 			bool nullPadding = false;
+			bool hasPrecision = false;
 			bool upperCase = false;
 		};
-		constexpr detail::FltFormat ParseFltFormatting(std::u32string_view fmt, bool radixAndStyle) {
+		constexpr detail::FltFormat ParseFltFormatting(std::u32string_view fmt, bool canPrefix) {
 			detail::FltFormat flt;
 
 			/* parse the initial padding alignment */
 			flt.consumed += fmt::ParsePaddingAlignment(fmt, flt.padding);
 
 			/* parse the number-preamble requirements (only allow null-padding if no alignment has been specified) */
-			auto [_consumed0, signChar, prefix, nullPadding] = detail::ParseNumPreamble(fmt.substr(flt.consumed), flt.padding.align == fmt::Alignment::standard);
+			auto [_consumed0, signChar, prefix, nullPadding] = detail::ParseNumPreamble(fmt.substr(flt.consumed), (flt.padding.align == fmt::Alignment::standard), canPrefix);
 			flt.consumed += _consumed0;
 			flt.signChar = signChar;
 			flt.prefix = prefix;
@@ -648,54 +648,19 @@ namespace str {
 			/* parse the minimum padding state */
 			flt.consumed += fmt::ParsePaddingMinimum(fmt.substr(flt.consumed), flt.padding);
 
-			/* parse the precision between the minimum and maximum (shortest precision, if no precision is given) */
+			/* parse the precision between the minimum and maximum */
 			auto [precision, _consumed1] = fmt::ParseIndicatedNumber(fmt.substr(flt.consumed), U'.', 0);
-			bool hasPrecision = (_consumed1 > 0);
+			flt.precision = precision;
+			flt.hasPrecision = (_consumed1 > 0);
 			flt.consumed += _consumed1;
-			if (hasPrecision)
-				flt.precision = std::min<size_t>(precision, str::MaxPrecision);
 
 			/* parse the maximum padding state */
 			flt.consumed += fmt::ParsePaddingMaximum(fmt.substr(flt.consumed), flt.padding);
-
-			/* parse the num-radix */
-			if (radixAndStyle) {
-				auto [radix, upperCase, _radixFound] = detail::ParseNumRadix(fmt.substr(flt.consumed), false, false);
-				if (_radixFound)
-					++flt.consumed;
-				flt.radix = radix;
-				flt.upperCase = upperCase;
-
-				/* parse the float-style */
-				if (flt.consumed >= fmt.size())
-					return flt;
-
-				/* match the separate types (hex-floats are a combination of radix, precision, and style) */
-				if (!_radixFound && (fmt[flt.consumed] == U'a' || fmt[flt.consumed] == U'A')) {
-					flt.radix = str::HexFloat;
-					flt.upperCase = (fmt[flt.consumed] == U'A');
-					flt.style = str::FloatStyle::scientific;
-					hasPrecision = true;
-				}
-				else if (fmt[flt.consumed] == U'f')
-					flt.style = str::FloatStyle::fixed;
-				else if (fmt[flt.consumed] == U'g')
-					flt.style = str::FloatStyle::general;
-				else if (fmt[flt.consumed] == U'e')
-					flt.style = str::FloatStyle::scientific;
-				else
-					return flt;
-				++flt.consumed;
-			}
-
-			/* an explicit style without precision uses the default precision */
-			if (!hasPrecision)
-				flt.precision = detail::FltStylePrecision;
 			return flt;
 		}
 
 		template <class Type>
-		std::u32string WriteFltBuffered(const detail::FltFormat& fmt, Type val, bool negative, const str::ArgsFloat& floatArgs) {
+		std::u32string WriteFltBuffered(const detail::FltFormat& fmt, Type val, bool negative, const str::ArgsFloat& floatArgs, size_t suffix) {
 			std::u32string buffer;
 
 			/* write the prefix to be used to the buffer (value is expected to already be positive) */
@@ -712,24 +677,10 @@ namespace str {
 			str::FloatTo(temp, val, floatArgs);
 
 			/* write the nulls to the buffer and write the number itself to the buffer */
-			if (buffer.size() + temp.size() < fmt.padding.minimum)
-				str::CodepointTo<str::CodeError::replace>(buffer, U'0', fmt.padding.minimum - buffer.size() - temp.size());
+			if (buffer.size() + temp.size() + suffix < fmt.padding.minimum)
+				str::CodepointTo<str::CodeError::replace>(buffer, U'0', fmt.padding.minimum - buffer.size() - temp.size() - suffix);
 			str::FastcodeAllTo<str::CodeError::replace>(buffer, temp);
 			return buffer;
-		}
-
-		constexpr void SiEpilogueInto(auto& sink, const str::Local<char32_t, 2>& prefix, bool space, bool always, bool two) {
-			/* write the space out */
-			if (space)
-				str::CodepointTo<str::CodeError::replace>(sink, U' ', 1);
-
-			/* write the prefix out */
-			if (!prefix.empty())
-				str::FastcodeAllTo<str::CodeError::replace>(sink, prefix);
-
-			/* check if spaces should be appended */
-			if (prefix.empty() && always)
-				str::CodepointTo<str::CodeError::replace>(sink, U' ', (two ? 2 : 1));
 		}
 
 		inline std::pair<std::u32string_view, std::u32string_view> ParseElementFormatting(std::u32string_view fmt, std::u32string& _buffer) {
@@ -812,7 +763,7 @@ namespace str {
 			consumed += fmt::ParsePaddingAlignment(fmt, padding);
 
 			/* parse the number-preamble requirements (only allow null-padding if no alignment has been specified) */
-			auto [_consumed0, signChar, prefix, nullPadding] = detail::ParseNumPreamble(fmt.substr(consumed), padding.align == fmt::Alignment::standard);
+			auto [_consumed0, signChar, prefix, nullPadding] = detail::ParseNumPreamble(fmt.substr(consumed), (padding.align == fmt::Alignment::standard), true);
 			consumed += _consumed0;
 
 			/* parse the minimum and maximum padding state */
@@ -884,13 +835,38 @@ namespace str {
 			/* parse the float formatting */
 			detail::FltFormat flt = detail::ParseFltFormatting(fmt, true);
 
+			/* parse the radix and casing */
+			auto [_radix, _upperCase, _radixFound] = detail::ParseNumRadix(fmt.substr(flt.consumed), false, false);
+			if (_radixFound)
+				++flt.consumed, flt.radix = _radix, flt.upperCase = _upperCase;
+
+			/* parse the float-style (hex-floats are a combination of radix, precision, and style) */
+			str::FloatStyle style = str::FloatStyle::general;
+			if (flt.consumed < fmt.size()) do {
+				if (!_radixFound && (fmt[flt.consumed] == U'a' || fmt[flt.consumed] == U'A'))
+					flt.radix = str::HexFloat, flt.upperCase = (fmt[flt.consumed] == U'A'), style = str::FloatStyle::scientific;
+				else if (fmt[flt.consumed] == U'f')
+					style = str::FloatStyle::fixed;
+				else if (fmt[flt.consumed] == U'g')
+					style = str::FloatStyle::general;
+				else if (fmt[flt.consumed] == U'e')
+					style = str::FloatStyle::scientific;
+				else
+					break;
+
+				/* consume the style and apply the precision (hex-floats keep the shortest precision) */
+				++flt.consumed;
+				if (!flt.hasPrecision && flt.radix != str::HexFloat)
+					flt.precision = detail::FltStylePrecision, flt.hasPrecision = true;
+			} while (false);
+
 			/* check if the entire format has been consumed */
 			if (flt.consumed < fmt.size())
 				return false;
 			str::ArgsFloat floatArgs = {
-				.precision = flt.precision,
+				.precision = (flt.hasPrecision ? std::min<size_t>(flt.precision, str::MaxPrecision) : str::ShortestPrecision),
 				.radix = flt.radix,
-				.fltStyle = flt.style,
+				.fltStyle = style,
 				.numStyle = (flt.upperCase ? str::NumStyle::upper : str::NumStyle::lower)
 			};
 
@@ -908,7 +884,7 @@ namespace str {
 			}
 
 			/* write the float to the buffer and format it padded out */
-			std::u32string buffer = detail::WriteFltBuffered(flt, val, negative, floatArgs);
+			std::u32string buffer = detail::WriteFltBuffered(flt, val, negative, floatArgs, 0);
 			fmt::WritePadded(sink, buffer, flt.padding);
 			return true;
 		}
@@ -1132,11 +1108,12 @@ namespace str {
 		}
 	};
 
-	/*	Float formatting (without radix and float style)
+	/*	Float formatting (without prefix, radix, and float style; precision is clamped to bounds
+	*		and defaulted to str::SiDefPrecision; scientific style if out of si-range)
 	*	[_]: use space between value and si-prefix
 	*	[s]: use simple si-prefixes (i.e. ascii-only)
-	*	[2]: use binary-system instead of normal decimal-system for the si-prefix
-	*	[!]: append spaces for equal sizes, if no si-prefix is necessary */
+	*	[b]: use binary-system instead of normal decimal-system for the si-prefix
+	*	[!]: append spaces for equal sizes, if no or a shorter si-prefix is necessary */
 	template <class NumType> struct Formatter<str::Si<NumType>> {
 		constexpr bool operator()(str::IsSink auto& sink, const str::Si<NumType>& val, std::u32string_view fmt) const {
 			/* parse the float formatting */
@@ -1154,7 +1131,7 @@ namespace str {
 				fmt = fmt.substr(1);
 
 			/* check if it should be the two-system */
-			bool two = fmt.starts_with(U'2');
+			bool two = fmt.starts_with(U'b');
 			if (two)
 				fmt = fmt.substr(1);
 
@@ -1166,17 +1143,18 @@ namespace str {
 			/* check if the entire format has been consumed */
 			if (!fmt.empty())
 				return false;
-			size_t precision = std::clamp<size_t>(flt.precision, str::SiMinPrecision, str::SiMaxPrecision);
+			size_t precision = (flt.hasPrecision ? std::clamp<size_t>(flt.precision, str::SiMinPrecision, str::SiMaxPrecision) : str::SiDefPrecision);
 			str::ArgsFloat floatArgs = {
 				.precision = precision,
-				.radix = flt.radix,
+				.radix = 10,
 				.fltStyle = str::FloatStyle::fixedShortInt,
-				.numStyle = (flt.upperCase ? str::NumStyle::upper : str::NumStyle::lower)
+				.numStyle = str::NumStyle::lower,
+				.significance = true
 			};
 
 			/* compute the actual value to be formatted and check if the style needs to be updated to the bounds being broken */
 			str::SiScale scale = str::SiMakeScale(val.value, { .precision = precision, .asciiOnly = simple, .binarySystem = two });
-			double number = static_cast<double>(val.value) / scale.scale;
+			str::SiScaleType<NumType> number = str::SiApplyScale(val.value, scale);
 			if (scale.bounds)
 				floatArgs.fltStyle = str::FloatStyle::scientificShortInt;
 
@@ -1186,17 +1164,26 @@ namespace str {
 			if (negative)
 				number = -number;
 
+			/* construct the required epilogue (necessary to know its size beforehand for null-padding) */
+			str::Local<char32_t, 3> epilogue;
+			if (space)
+				epilogue.push_back(U' ');
+			if (!scale.prefix.empty())
+				epilogue.append(scale.prefix);
+			if (size_t expected = (two ? 2 : 1); always && scale.prefix.size() < expected)
+				epilogue.append(expected - scale.prefix.size(), U' ');
+
 			/* check if the number can just be written out */
 			if (flt.padding.minimum <= 1 && flt.padding.maximum == 0) {
-				detail::NumPreambleInto(sink, negative, flt.signChar, flt.radix, flt.upperCase, flt.prefix);
+				detail::NumPreambleInto(sink, negative, flt.signChar, flt.radix, false, false);
 				str::FloatTo(sink, number, floatArgs);
-				detail::SiEpilogueInto(sink, scale.prefix, space, always, two);
+				str::FastcodeAllTo<str::CodeError::replace>(sink, epilogue);
 				return true;
 			}
 
 			/* write the value to the buffer and format it padded out */
-			std::u32string buffer = detail::WriteFltBuffered(flt, number, negative, floatArgs);
-			detail::SiEpilogueInto(buffer, scale.prefix, space, always, two);
+			std::u32string buffer = detail::WriteFltBuffered(flt, number, negative, floatArgs, epilogue.size());
+			str::FastcodeAllTo<str::CodeError::replace>(buffer, epilogue);
 			fmt::WritePadded(sink, buffer, flt.padding);
 			return true;
 		}
