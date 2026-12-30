@@ -127,7 +127,7 @@ std::u16string s = str::Build<std::u16string>(1, true, str::As{ "#010x", 50 }, u
 
 /* will produce: '1.5kB' and '1.46 KiB' */
 std::string t = str::Build<std::string>(str::Si{ 1500 }, "B");
-std::string u = str::Format<std::string>("{:.3_s2}B", str::Si{ 1500 });
+std::string u = str::Format<std::string>("{:.3_sb}B", str::Si{ 1500 });
 ```
 
 ### [str::ToWire, str::FromWire](format/str-wire.h)
